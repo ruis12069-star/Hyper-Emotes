@@ -1,0 +1,3236 @@
+-- Menú Flotante de Emotes (Delta Executor) - Hyper Emotes v5.9
+-- Botón flotante + toggle "Desactivar Botón Flotante" + cuadrito "Bloquear botón flotante" / "Desbloquear botón"
+-- + Panel lateral derecho "Configuración" con toggles, sliders, cuadritos editables y "Congelar pose" (Congelar / Descongelar)
+-- + Sonido de clic toggleable y con volumen en todos los botones del menú (rbxassetid://102702078778790)
+-- + Menú inicial de Créditos fijo al centro (TikTok del Creador + Administradores por UserId)
+-- + Botón flotante al cerrar con las siglas "FE" + versión "v5.9" debajo del título
+
+local Players = game:GetService("Players")
+local AvatarEditorService = game:GetService("AvatarEditorService")
+local MarketplaceService = game:GetService("MarketplaceService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+local UserService = game:GetService("UserService")
+local GroupService = game:GetService("GroupService")
+local TextService = game:GetService("TextService")
+local SoundService = game:GetService("SoundService")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+
+-- ==========================================
+-- CONFIGURACIÓN GENERAL Y DE EMOTES
+-- ==========================================
+local MAX_PAGES_PER_SORT = 30
+local ITEMS_PER_PAGE = 60
+local CARDS_PER_PAGE = 20
+local MAX_PINNED = 5
+local BATCH_SIZE = 12
+local MIN_SPEED = 0.1
+local MAX_SPEED = 5.0
+local VERIFIED_BADGE_ID = "rbxassetid://11478378840"
+local CLICK_SOUND_ID = "rbxassetid://102702078778790"
+local CREATOR_TIKTOK_IMAGE_ID = "rbxassetid://101819793489591"
+local ADMIN_USER_IDS = { 7144423990, 11603625110, 8007810553 }
+local SAVE_FILE = "EmotesAvatarMenu_Data.json"
+
+local DEFAULTS = {
+	stopOnMove = false,
+	loopEmote = true,
+	freezePose = false,
+	speed = 1.0,
+	timePos = 0.0,
+	weight = 1.0,
+	fadeIn = 0.12,
+	fadeOut = 0.12,
+	stopOthers = false,
+	highPriority = true,
+	clickSoundEnabled = true,
+	clickSoundVolume = 0.85,
+}
+
+local emoteConfig = {
+	stopOnMove = DEFAULTS.stopOnMove,
+	loopEmote = DEFAULTS.loopEmote,
+	freezePose = DEFAULTS.freezePose,
+	speed = DEFAULTS.speed,
+	timePos = DEFAULTS.timePos,
+	weight = DEFAULTS.weight,
+	fadeIn = DEFAULTS.fadeIn,
+	fadeOut = DEFAULTS.fadeOut,
+	stopOthers = DEFAULTS.stopOthers,
+	highPriority = DEFAULTS.highPriority,
+	clickSoundEnabled = DEFAULTS.clickSoundEnabled,
+	clickSoundVolume = DEFAULTS.clickSoundVolume,
+}
+
+local function getGuiParent()
+	local ok1, res1 = pcall(function()
+		return gethui and gethui()
+	end)
+	if ok1 and typeof(res1) == "Instance" then
+		return res1
+	end
+
+	local ok2 = pcall(function()
+		local test = Instance.new("Frame")
+		test.Parent = CoreGui
+		test:Destroy()
+	end)
+	if ok2 then
+		return CoreGui
+	end
+
+	local pg = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 5)
+	return pg or CoreGui
+end
+
+local guiParent = getGuiParent()
+
+local oldGui = guiParent:FindFirstChild("EmotesAvatarMenu_UI")
+if oldGui then
+	pcall(function() oldGui:Destroy() end)
+end
+local oldCoreGui = CoreGui:FindFirstChild("EmotesAvatarMenu_UI")
+if oldCoreGui then
+	pcall(function() oldCoreGui:Destroy() end)
+end
+
+-- ==========================================
+-- SONIDO AL PICAR CUALQUIER BOTÓN DEL MENÚ
+-- ==========================================
+local function playMenuClickSound()
+	if not emoteConfig.clickSoundEnabled then return end
+	local vol = math.clamp(tonumber(emoteConfig.clickSoundVolume) or DEFAULTS.clickSoundVolume, 0, 1)
+	if vol <= 0 then return end
+
+	task.spawn(function()
+		pcall(function()
+			local s = Instance.new("Sound")
+			s.Name = "HyperEmotes_ClickSound"
+			s.SoundId = CLICK_SOUND_ID
+			s.Volume = vol
+			s.Parent = SoundService
+			s:Play()
+			s.Ended:Connect(function()
+				pcall(function() s:Destroy() end)
+			end)
+			task.delay(3, function()
+				if s and s.Parent then
+					pcall(function() s:Destroy() end)
+				end
+			end)
+		end)
+	end)
+end
+
+local function copyTextToClipboard(textVal)
+	local strVal = tostring(textVal or "")
+	if strVal == "" then return false end
+	local okCopy = false
+	if type(setclipboard) == "function" then
+		okCopy = pcall(function()
+			setclipboard(strVal)
+		end)
+	end
+	if not okCopy and type(toclipboard) == "function" then
+		okCopy = pcall(function()
+			toclipboard(strVal)
+		end)
+	end
+	if not okCopy and type(set_clipboard) == "function" then
+		okCopy = pcall(function()
+			set_clipboard(strVal)
+		end)
+	end
+	return okCopy
+end
+
+local function parseAssetIdFromInput(rawText)
+	if type(rawText) ~= "string" then return nil end
+	local trimmed = string.match(rawText, "^%s*(.-)%s*$")
+	if not trimmed or trimmed == "" then return nil end
+
+	local directNum = tonumber(trimmed)
+	if directNum and directNum > 0 and math.floor(directNum) == directNum then
+		return directNum
+	end
+
+	local idMatch = string.match(trimmed, "^rbxassetid://(%d+)$") or string.match(trimmed, "^(%d+)$")
+	if idMatch then
+		local num = tonumber(idMatch)
+		if num and num > 0 then
+			return num
+		end
+	end
+
+	return nil
+end
+
+local customIdEmoteCache = {}
+local function resolveEmoteById(assetId)
+	local numId = tonumber(assetId)
+	if not numId or numId <= 0 then return nil end
+	if customIdEmoteCache[numId] then
+		return customIdEmoteCache[numId]
+	end
+
+	local emoteObj = {
+		Id = numId,
+		Name = "Emote " .. tostring(numId),
+		CreatorType = "User",
+		CreatorTargetId = nil,
+		CreatorName = "ID Directo",
+		CreatorHasVerifiedBadge = false
+	}
+
+	local okProd, prodInfo = pcall(function()
+		return MarketplaceService:GetProductInfoAsync(numId, Enum.InfoType.Asset)
+	end)
+	if okProd and type(prodInfo) == "table" then
+		if type(prodInfo.Name) == "string" and prodInfo.Name ~= "" then
+			emoteObj.Name = prodInfo.Name
+		end
+		if type(prodInfo.Creator) == "table" then
+			if type(prodInfo.Creator.Name) == "string" and prodInfo.Creator.Name ~= "" then
+				emoteObj.CreatorName = prodInfo.Creator.Name
+			end
+			if prodInfo.Creator.Id ~= nil then
+				emoteObj.CreatorTargetId = tonumber(prodInfo.Creator.Id)
+			end
+			if type(prodInfo.Creator.CreatorType) == "string" and prodInfo.Creator.CreatorType ~= "" then
+				emoteObj.CreatorType = prodInfo.Creator.CreatorType
+			end
+		end
+	end
+
+	customIdEmoteCache[numId] = emoteObj
+	return emoteObj
+end
+
+-- ==========================================
+-- PERSISTENCIA (ANCLADOS Y FAVORITOS)
+-- ==========================================
+local memoryStore = {
+	pinned = {},
+	favorites = {}
+}
+
+local function hasFileApi()
+	return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+end
+
+local function savePersistentData()
+	local ok, encoded = pcall(function()
+		return HttpService:JSONEncode(memoryStore)
+	end)
+	if ok and encoded and hasFileApi() then
+		pcall(function()
+			writefile(SAVE_FILE, encoded)
+		end)
+	end
+end
+
+local function loadPersistentData()
+	if not hasFileApi() then return end
+	local exists = false
+	pcall(function()
+		exists = isfile(SAVE_FILE)
+	end)
+	if not exists then return end
+
+	local rOk, raw = pcall(function()
+		return readfile(SAVE_FILE)
+	end)
+	if rOk and type(raw) == "string" and raw ~= "" then
+		local dOk, decoded = pcall(function()
+			return HttpService:JSONDecode(raw)
+		end)
+		if dOk and type(decoded) == "table" then
+			if type(decoded.pinned) == "table" then
+				memoryStore.pinned = decoded.pinned
+			end
+			if type(decoded.favorites) == "table" then
+				memoryStore.favorites = decoded.favorites
+			end
+		end
+	end
+end
+
+loadPersistentData()
+
+local function findPinnedIndex(assetId)
+	local target = tostring(assetId)
+	for i, item in ipairs(memoryStore.pinned) do
+		if tostring(item.Id) == target then
+			return i
+		end
+	end
+	return nil
+end
+
+local function isPinned(assetId)
+	return findPinnedIndex(assetId) ~= nil
+end
+
+local function findFavoriteIndex(assetId)
+	local target = tostring(assetId)
+	for i, item in ipairs(memoryStore.favorites) do
+		if tostring(item.Id) == target then
+			return i
+		end
+	end
+	return nil
+end
+
+local function isFavorite(assetId)
+	return findFavoriteIndex(assetId) ~= nil
+end
+
+local function getFavoriteSavedOrder(assetId)
+	local idx = findFavoriteIndex(assetId)
+	if idx and memoryStore.favorites[idx] and type(memoryStore.favorites[idx].FavOrder) == "number" then
+		return memoryStore.favorites[idx].FavOrder
+	end
+	return nil
+end
+
+local function toggleFavorite(emoteData, currentSlotOrder)
+	local idx = findFavoriteIndex(emoteData.Id)
+	if idx then
+		table.remove(memoryStore.favorites, idx)
+		savePersistentData()
+		return false
+	else
+		local savedOrder = currentSlotOrder or 999999
+		table.insert(memoryStore.favorites, {
+			Id = emoteData.Id,
+			Name = emoteData.Name or ("Emote " .. tostring(emoteData.Id)),
+			CreatorType = emoteData.CreatorType,
+			CreatorTargetId = emoteData.CreatorTargetId,
+			CreatorName = emoteData.CreatorName,
+			CreatorHasVerifiedBadge = emoteData.CreatorHasVerifiedBadge,
+			FavOrder = savedOrder
+		})
+		savePersistentData()
+		return true
+	end
+end
+
+-- ==========================================
+-- REPRODUCCIÓN DE EMOTE + OPCIONES AVANZADAS
+-- ==========================================
+local activeTrack = nil
+local trackEnforceConn = nil
+local moveStopConns = {}
+local syncTimeUi = nil
+local syncSettingsUi = nil
+local isDraggingAnySlider = false
+
+local function getCharacterAnimator()
+	local character = player.Character
+	if not character then return nil, nil end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then return nil, nil end
+	local animator = humanoid:FindFirstChildOfClass("Animator")
+	if not animator then
+		animator = Instance.new("Animator")
+		animator.Parent = humanoid
+	end
+	return humanoid, animator
+end
+
+local function clearMoveStopConnections()
+	for _, conn in ipairs(moveStopConns) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	moveStopConns = {}
+end
+
+local function stopTrackEnforcer()
+	if trackEnforceConn then
+		trackEnforceConn:Disconnect()
+		trackEnforceConn = nil
+	end
+end
+
+local function stopCurrentEmote(fadeTime)
+	local fade = math.max(0, tonumber(fadeTime) or emoteConfig.fadeOut or 0.12)
+	stopTrackEnforcer()
+	clearMoveStopConnections()
+	if activeTrack then
+		local t = activeTrack
+		activeTrack = nil
+		pcall(function()
+			if t.IsPlaying then
+				t:Stop(fade)
+			end
+			task.delay(fade + 0.05, function()
+				pcall(function()
+					t:Destroy()
+				end)
+			end)
+		end)
+	end
+end
+
+local function getTargetPriority()
+	return emoteConfig.highPriority and Enum.AnimationPriority.Action4 or Enum.AnimationPriority.Action
+end
+
+local function getEffectivePlaybackSpeed()
+	if emoteConfig.freezePose then
+		return 0
+	end
+	return math.clamp(emoteConfig.speed, MIN_SPEED, MAX_SPEED)
+end
+
+local function bindStopOnMoveIfEnabled(humanoid)
+	clearMoveStopConnections()
+	if not emoteConfig.stopOnMove or not humanoid then return end
+
+	local function triggerStop()
+		if emoteConfig.stopOnMove and activeTrack then
+			stopCurrentEmote(emoteConfig.fadeOut)
+		end
+	end
+
+	table.insert(moveStopConns, humanoid.Running:Connect(function(speed)
+		if speed > 0.15 then
+			triggerStop()
+		end
+	end))
+	table.insert(moveStopConns, humanoid.Jumping:Connect(function(active)
+		if active then
+			triggerStop()
+		end
+	end))
+	table.insert(moveStopConns, humanoid.StateChanged:Connect(function(_, newState)
+		if newState == Enum.HumanoidStateType.Jumping
+			or newState == Enum.HumanoidStateType.Freefall
+			or newState == Enum.HumanoidStateType.Running
+			or newState == Enum.HumanoidStateType.Climbing
+			or newState == Enum.HumanoidStateType.Swimming then
+			if newState ~= Enum.HumanoidStateType.Running or (humanoid.MoveDirection and humanoid.MoveDirection.Magnitude > 0.05) then
+				triggerStop()
+			end
+		end
+	end))
+end
+
+local function startTrackEnforcer(targetTrack, humanoid)
+	stopTrackEnforcer()
+	if not targetTrack then return end
+
+	bindStopOnMoveIfEnabled(humanoid)
+
+	trackEnforceConn = RunService.Heartbeat:Connect(function()
+		if not targetTrack or not targetTrack.Parent then
+			stopTrackEnforcer()
+			return
+		end
+		if not targetTrack.IsPlaying then
+			if emoteConfig.loopEmote then
+				pcall(function()
+					targetTrack.Looped = true
+					targetTrack.Priority = getTargetPriority()
+					targetTrack:Play(emoteConfig.fadeIn, math.max(0.01, emoteConfig.weight), getEffectivePlaybackSpeed())
+				end)
+			else
+				stopTrackEnforcer()
+				return
+			end
+		end
+
+		local desiredSpeed = getEffectivePlaybackSpeed()
+		local desiredWeight = math.max(0.01, emoteConfig.weight)
+		local desiredPrio = getTargetPriority()
+
+		pcall(function()
+			if targetTrack.Looped ~= emoteConfig.loopEmote then
+				targetTrack.Looped = emoteConfig.loopEmote
+			end
+			if targetTrack.Priority ~= desiredPrio then
+				targetTrack.Priority = desiredPrio
+			end
+			if math.abs(targetTrack.Speed - desiredSpeed) > 0.005 then
+				targetTrack:AdjustSpeed(desiredSpeed)
+			end
+			if math.abs(targetTrack.WeightCurrent - desiredWeight) > 0.02 then
+				targetTrack:AdjustWeight(desiredWeight, 0.05)
+			end
+			if syncTimeUi then
+				local len = targetTrack.Length
+				if len and len > 0 then
+					syncTimeUi(targetTrack.TimePosition, len)
+				else
+					syncTimeUi(targetTrack.TimePosition, 5.0)
+				end
+			end
+		end)
+	end)
+end
+
+local function applyLiveConfigToActiveTrack()
+	local humanoid, animator = getCharacterAnimator()
+	if emoteConfig.stopOnMove and humanoid then
+		bindStopOnMoveIfEnabled(humanoid)
+	else
+		clearMoveStopConnections()
+	end
+
+	local effectiveSpeed = getEffectivePlaybackSpeed()
+	local desiredWeight = math.max(0.01, emoteConfig.weight)
+	local desiredPrio = getTargetPriority()
+
+	if activeTrack then
+		pcall(function()
+			if not activeTrack.IsPlaying and emoteConfig.freezePose then
+				activeTrack:Play(0.01, desiredWeight, 0)
+			end
+			activeTrack.Looped = emoteConfig.loopEmote
+			activeTrack.Priority = desiredPrio
+			activeTrack:AdjustWeight(desiredWeight, 0.08)
+			activeTrack:AdjustSpeed(effectiveSpeed)
+		end)
+		if activeTrack.IsPlaying then
+			startTrackEnforcer(activeTrack, humanoid)
+		end
+	end
+
+	if animator then
+		pcall(function()
+			for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
+				if t == activeTrack or t.Priority == Enum.AnimationPriority.Action4 or t.Priority == Enum.AnimationPriority.Action3 or t.Priority == Enum.AnimationPriority.Action then
+					t.Looped = emoteConfig.loopEmote
+					t.Priority = desiredPrio
+					t:AdjustWeight(desiredWeight, 0.08)
+					t:AdjustSpeed(effectiveSpeed)
+				end
+			end
+		end)
+	end
+end
+
+local function applyTimePositionToActiveTrack(posVal)
+	local num = math.max(0, tonumber(posVal) or 0)
+	emoteConfig.timePos = num
+	if activeTrack then
+		pcall(function()
+			local len = activeTrack.Length
+			if len and len > 0 then
+				activeTrack.TimePosition = math.clamp(num, 0, math.max(0, len - 0.01))
+			else
+				activeTrack.TimePosition = num
+			end
+		end)
+	end
+end
+
+local function stopOtherAnimations(animator, keepTrack)
+	if not animator then return end
+	pcall(function()
+		for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
+			if t ~= keepTrack and t.IsPlaying then
+				t:Stop(emoteConfig.fadeOut)
+			end
+		end
+	end)
+end
+
+local function extractAnimationFromId(assetId)
+	local idStr = tostring(assetId)
+	if type(game.GetObjects) == "function" then
+		local ok, objs = pcall(function()
+			return game:GetObjects("rbxassetid://" .. idStr)
+		end)
+		if ok and type(objs) == "table" and #objs > 0 then
+			for _, obj in ipairs(objs) do
+				if typeof(obj) == "Instance" then
+					if obj:IsA("Animation") and obj.AnimationId ~= "" then
+						return obj
+					end
+					local found = obj:FindFirstChildWhichIsA("Animation", true)
+					if found and found.AnimationId ~= "" then
+						return found
+					end
+				end
+			end
+		end
+	end
+
+	local anim = Instance.new("Animation")
+	anim.AnimationId = "rbxassetid://" .. idStr
+	return anim
+end
+
+local function playEmoteByAssetId(assetId, speedOverride, statusCallback)
+	local targetSpeed = math.clamp(tonumber(speedOverride) or emoteConfig.speed or 1.0, MIN_SPEED, MAX_SPEED)
+	emoteConfig.speed = targetSpeed
+	local playSpeed = emoteConfig.freezePose and 0 or targetSpeed
+
+	task.spawn(function()
+		local humanoid, animator = getCharacterAnimator()
+		if not humanoid or not animator then
+			if statusCallback then statusCallback("Sin PJ", Color3.fromRGB(220, 80, 80)) end
+			return
+		end
+
+		stopCurrentEmote(emoteConfig.fadeOut)
+		if emoteConfig.stopOthers then
+			stopOtherAnimations(animator, nil)
+		end
+
+		if statusCallback then statusCallback("...", Color3.fromRGB(230, 175, 45)) end
+
+		local animInstance = extractAnimationFromId(assetId)
+		local loadOk, track = pcall(function()
+			return animator:LoadAnimation(animInstance)
+		end)
+
+		if loadOk and track then
+			pcall(function()
+				track.Priority = getTargetPriority()
+				track.Looped = emoteConfig.loopEmote
+			end)
+			if emoteConfig.stopOthers then
+				stopOtherAnimations(animator, track)
+			end
+			local playWeight = math.max(0.01, emoteConfig.weight)
+			local playFadeIn = math.max(0, emoteConfig.fadeIn)
+			local playOk = pcall(function()
+				track:Play(playFadeIn, playWeight, playSpeed)
+				track.Looped = emoteConfig.loopEmote
+				track:AdjustWeight(playWeight, 0.02)
+				track:AdjustSpeed(playSpeed)
+				if emoteConfig.timePos > 0 then
+					local len = track.Length
+					track.TimePosition = (len and len > 0) and math.clamp(emoteConfig.timePos, 0, math.max(0, len - 0.01)) or emoteConfig.timePos
+				end
+			end)
+			if playOk then
+				activeTrack = track
+				startTrackEnforcer(track, humanoid)
+				if statusCallback then statusCallback("Usando", Color3.fromRGB(60, 195, 110)) end
+				task.delay(2, function()
+					if statusCallback then statusCallback("Usar", Color3.fromRGB(60, 120, 240)) end
+				end)
+				return
+			end
+		end
+
+		local numericId = tonumber(assetId)
+		if numericId and typeof(humanoid.PlayEmoteAndGetAnimTrackById) == "function" then
+			local okEmote, trackByEmote = pcall(function()
+				return humanoid:PlayEmoteAndGetAnimTrackById(numericId)
+			end)
+			if okEmote and trackByEmote then
+				activeTrack = trackByEmote
+				if emoteConfig.stopOthers then
+					stopOtherAnimations(animator, trackByEmote)
+				end
+				pcall(function()
+					trackByEmote.Priority = getTargetPriority()
+					trackByEmote.Looped = emoteConfig.loopEmote
+					trackByEmote:AdjustWeight(math.max(0.01, emoteConfig.weight), 0.02)
+					trackByEmote:AdjustSpeed(playSpeed)
+					if emoteConfig.timePos > 0 then
+						local len = trackByEmote.Length
+						trackByEmote.TimePosition = (len and len > 0) and math.clamp(emoteConfig.timePos, 0, math.max(0, len - 0.01)) or emoteConfig.timePos
+					end
+				end)
+				startTrackEnforcer(trackByEmote, humanoid)
+				if statusCallback then statusCallback("Usando", Color3.fromRGB(60, 195, 110)) end
+				task.delay(2, function()
+					if statusCallback then statusCallback("Usar", Color3.fromRGB(60, 120, 240)) end
+				end)
+				return
+			end
+		end
+
+		if statusCallback then statusCallback("Error", Color3.fromRGB(220, 80, 80)) end
+		task.delay(1.8, function()
+			if statusCallback then statusCallback("Usar", Color3.fromRGB(60, 120, 240)) end
+		end)
+	end)
+end
+
+-- ==========================================
+-- UI PRINCIPAL (ADAPTABLE A PANTALLA MÓVIL + PANEL DERECHO)
+-- ==========================================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "EmotesAvatarMenu_UI"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = guiParent
+
+local MAIN_W = 420
+local MAIN_H = 320
+local SETTINGS_W = 172
+
+local uiScale = Instance.new("UIScale")
+uiScale.Name = "HyperAutoScale"
+uiScale.Scale = 1
+uiScale.Parent = screenGui
+
+local function updateResponsiveScale()
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(844, 390)
+	local totalW = MAIN_W + SETTINGS_W + 10
+	local totalH = MAIN_H + 16
+	local scaleX = (vp.X * 0.96) / totalW
+	local scaleY = (vp.Y * 0.94) / totalH
+	uiScale.Scale = math.clamp(math.min(scaleX, scaleY, 1.0), 0.45, 1.15)
+end
+
+updateResponsiveScale()
+task.spawn(function()
+	local cam = workspace.CurrentCamera
+	if cam then
+		cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsiveScale)
+	end
+end)
+
+local floatingHolder = Instance.new("Frame")
+floatingHolder.Name = "FloatingEmoteButtonsHolder"
+floatingHolder.Size = UDim2.new(1, 0, 1, 0)
+floatingHolder.BackgroundTransparency = 1
+floatingHolder.ZIndex = 12
+floatingHolder.Parent = screenGui
+
+local floatingButtonsById = {}
+local floatingLockedById = {}
+local floatingOffsetIndex = 0
+local refreshView
+
+local function hasFloatingEmote(assetId)
+	local sq = floatingButtonsById[tostring(assetId)]
+	return sq ~= nil and sq.Parent ~= nil
+end
+
+local function isFloatingLocked(assetId)
+	return floatingLockedById[tostring(assetId)] == true
+end
+
+local function removeFloatingEmoteSquare(assetId)
+	local idStr = tostring(assetId)
+	floatingLockedById[idStr] = nil
+	local sq = floatingButtonsById[idStr]
+	if sq then
+		pcall(function()
+			sq:Destroy()
+		end)
+		floatingButtonsById[idStr] = nil
+	end
+end
+
+local function setFloatingLocked(assetId, locked)
+	local idStr = tostring(assetId)
+	floatingLockedById[idStr] = locked == true
+	local sq = floatingButtonsById[idStr]
+	if sq and sq.Parent then
+		local st = sq:FindFirstChildOfClass("UIStroke")
+		if st then
+			st.Color = floatingLockedById[idStr] and Color3.fromRGB(235, 75, 75) or Color3.fromRGB(90, 145, 255)
+		end
+	end
+end
+
+local function spawnFloatingEmoteSquare(emoteData)
+	if not emoteData or not emoteData.Id then return end
+	local idStr = tostring(emoteData.Id)
+	removeFloatingEmoteSquare(idStr)
+	floatingLockedById[idStr] = false
+
+	floatingOffsetIndex = (floatingOffsetIndex % 8) + 1
+	local stepOffset = (floatingOffsetIndex - 1) * 14
+
+	local sq = Instance.new("ImageButton")
+	sq.Name = "FloatEmote_" .. idStr
+	sq.Size = UDim2.new(0, 50, 0, 50)
+	sq.Position = UDim2.new(0.74, stepOffset, 0.25, stepOffset)
+	sq.BackgroundColor3 = Color3.fromRGB(10, 10, 14)
+	sq.BackgroundTransparency = 0.12
+	sq.BorderSizePixel = 0
+	sq.Image = "rbxthumb://type=Asset&id=" .. idStr .. "&w=150&h=150"
+	sq.ScaleType = Enum.ScaleType.Fit
+	sq.Active = true
+	sq.ZIndex = 15
+	sq.Parent = floatingHolder
+
+	Instance.new("UICorner", sq).CornerRadius = UDim.new(0, 11)
+
+	local sqStroke = Instance.new("UIStroke")
+	sqStroke.Color = Color3.fromRGB(90, 145, 255)
+	sqStroke.Thickness = 2
+	sqStroke.Parent = sq
+
+	local dragging = false
+	local dragStart = nil
+	local startPos = nil
+	local moved = false
+
+	sq.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if isFloatingLocked(idStr) then
+				dragging = false
+				moved = false
+				return
+			end
+			dragging = true
+			moved = false
+			dragStart = input.Position
+			startPos = sq.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and not isFloatingLocked(idStr) and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > 6 then
+				moved = true
+			end
+			sq.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+
+	sq.MouseButton1Click:Connect(function()
+		playMenuClickSound()
+		if moved then return end
+		sqStroke.Color = Color3.fromRGB(60, 220, 120)
+		playEmoteByAssetId(emoteData.Id, emoteConfig.speed, nil)
+		task.delay(0.45, function()
+			if sq and sq.Parent then
+				sqStroke.Color = isFloatingLocked(idStr) and Color3.fromRGB(235, 75, 75) or Color3.fromRGB(90, 145, 255)
+			end
+		end)
+	end)
+
+	floatingButtonsById[idStr] = sq
+end
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, MAIN_W, 0, MAIN_H)
+mainFrame.Position = UDim2.new(0.5, -(MAIN_W + SETTINGS_W + 8) / 2, 0.5, -MAIN_H / 2)
+mainFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+mainFrame.BackgroundTransparency = 0.22
+mainFrame.BorderSizePixel = 0
+mainFrame.Visible = false
+mainFrame.Active = true
+mainFrame.Parent = screenGui
+
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 14)
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(65, 65, 78)
+mainStroke.Thickness = 1.5
+mainStroke.Parent = mainFrame
+
+-- ==========================================
+-- MENÚ INICIAL: CRÉDITOS (FIJO AL CENTRO)
+-- ==========================================
+local creditsFrame = Instance.new("Frame")
+creditsFrame.Name = "CreditsModal"
+creditsFrame.Size = UDim2.new(0, MAIN_W, 0, MAIN_H)
+creditsFrame.Position = UDim2.new(0.5, -MAIN_W / 2, 0.5, -MAIN_H / 2)
+creditsFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+creditsFrame.BackgroundTransparency = 0.14
+creditsFrame.BorderSizePixel = 0
+creditsFrame.ZIndex = 30
+creditsFrame.Visible = true
+creditsFrame.Active = true
+creditsFrame.Parent = screenGui
+
+Instance.new("UICorner", creditsFrame).CornerRadius = UDim.new(0, 14)
+
+local creditsStroke = Instance.new("UIStroke")
+creditsStroke.Color = Color3.fromRGB(95, 130, 220)
+creditsStroke.Thickness = 1.5
+creditsStroke.Parent = creditsFrame
+
+local creditsTopBar = Instance.new("Frame")
+creditsTopBar.Name = "CreditsTopBar"
+creditsTopBar.Size = UDim2.new(1, 0, 0, 34)
+creditsTopBar.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+creditsTopBar.BackgroundTransparency = 0.25
+creditsTopBar.BorderSizePixel = 0
+creditsTopBar.ZIndex = 31
+creditsTopBar.Parent = creditsFrame
+
+Instance.new("UICorner", creditsTopBar).CornerRadius = UDim.new(0, 14)
+
+local creditsHeaderLbl = Instance.new("TextLabel")
+creditsHeaderLbl.Name = "CreditsHeader"
+creditsHeaderLbl.Size = UDim2.new(1, -24, 1, 0)
+creditsHeaderLbl.Position = UDim2.new(0, 12, 0, 0)
+creditsHeaderLbl.BackgroundTransparency = 1
+creditsHeaderLbl.Text = "Créditos:"
+creditsHeaderLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+creditsHeaderLbl.TextSize = 14
+creditsHeaderLbl.Font = Enum.Font.GothamBold
+creditsHeaderLbl.TextXAlignment = Enum.TextXAlignment.Left
+creditsHeaderLbl.ZIndex = 32
+creditsHeaderLbl.Parent = creditsTopBar
+
+local creditsScroll = Instance.new("ScrollingFrame")
+creditsScroll.Name = "CreditsScroll"
+creditsScroll.Size = UDim2.new(1, -16, 1, -80)
+creditsScroll.Position = UDim2.new(0, 8, 0, 40)
+creditsScroll.BackgroundTransparency = 1
+creditsScroll.ScrollBarThickness = 3
+creditsScroll.ScrollBarImageColor3 = Color3.fromRGB(95, 115, 165)
+creditsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+creditsScroll.ZIndex = 31
+creditsScroll.Parent = creditsFrame
+
+local creditsList = Instance.new("UIListLayout")
+creditsList.SortOrder = Enum.SortOrder.LayoutOrder
+creditsList.Padding = UDim.new(0, 8)
+creditsList.Parent = creditsScroll
+
+local creditsPad = Instance.new("UIPadding")
+creditsPad.PaddingTop = UDim.new(0, 2)
+creditsPad.PaddingBottom = UDim.new(0, 6)
+creditsPad.PaddingLeft = UDim.new(0, 2)
+creditsPad.PaddingRight = UDim.new(0, 4)
+creditsPad.Parent = creditsScroll
+
+creditsList:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	creditsScroll.CanvasSize = UDim2.new(0, 0, 0, creditsList.AbsoluteContentSize.Y + 12)
+end)
+
+local creatorBox = Instance.new("Frame")
+creatorBox.Name = "CreatorTikTokBox"
+creatorBox.Size = UDim2.new(1, -4, 0, 108)
+creatorBox.BackgroundColor3 = Color3.fromRGB(14, 15, 22)
+creatorBox.BackgroundTransparency = 0.2
+creatorBox.BorderSizePixel = 0
+creatorBox.LayoutOrder = 1
+creatorBox.ZIndex = 32
+creatorBox.Parent = creditsScroll
+Instance.new("UICorner", creatorBox).CornerRadius = UDim.new(0, 10)
+
+local tiktokTitleLbl = Instance.new("TextLabel")
+tiktokTitleLbl.Name = "TikTokTitle"
+tiktokTitleLbl.Size = UDim2.new(1, -16, 0, 18)
+tiktokTitleLbl.Position = UDim2.new(0, 8, 0, 5)
+tiktokTitleLbl.BackgroundTransparency = 1
+tiktokTitleLbl.Text = "TikTok del Creador:"
+tiktokTitleLbl.TextColor3 = Color3.fromRGB(220, 225, 245)
+tiktokTitleLbl.TextSize = 11
+tiktokTitleLbl.Font = Enum.Font.GothamBold
+tiktokTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+tiktokTitleLbl.ZIndex = 33
+tiktokTitleLbl.Parent = creatorBox
+
+local creatorPhoto = Instance.new("ImageLabel")
+creatorPhoto.Name = "CreatorPhoto"
+creatorPhoto.Size = UDim2.new(0, 74, 0, 74)
+creatorPhoto.Position = UDim2.new(0, 8, 0, 26)
+creatorPhoto.BackgroundColor3 = Color3.fromRGB(8, 8, 12)
+creatorPhoto.BackgroundTransparency = 0.2
+creatorPhoto.BorderSizePixel = 0
+creatorPhoto.Image = CREATOR_TIKTOK_IMAGE_ID
+creatorPhoto.ScaleType = Enum.ScaleType.Crop
+creatorPhoto.ZIndex = 33
+creatorPhoto.Parent = creatorBox
+Instance.new("UICorner", creatorPhoto).CornerRadius = UDim.new(0, 10)
+
+local creatorRightFrame = Instance.new("Frame")
+creatorRightFrame.Name = "CreatorRightInfo"
+creatorRightFrame.Size = UDim2.new(1, -92, 0, 74)
+creatorRightFrame.Position = UDim2.new(0, 88, 0, 26)
+creatorRightFrame.BackgroundTransparency = 1
+creatorRightFrame.ZIndex = 33
+creatorRightFrame.Parent = creatorBox
+
+local creatorNameRow = Instance.new("Frame")
+creatorNameRow.Size = UDim2.new(1, 0, 0, 24)
+creatorNameRow.Position = UDim2.new(0, 0, 0, 10)
+creatorNameRow.BackgroundTransparency = 1
+creatorNameRow.ZIndex = 34
+creatorNameRow.Parent = creatorRightFrame
+
+local creatorNameList = Instance.new("UIListLayout")
+creatorNameList.FillDirection = Enum.FillDirection.Horizontal
+creatorNameList.VerticalAlignment = Enum.VerticalAlignment.Center
+creatorNameList.SortOrder = Enum.SortOrder.LayoutOrder
+creatorNameList.Padding = UDim.new(0, 6)
+creatorNameList.Parent = creatorNameRow
+
+local creatorDisplayNameLbl = Instance.new("TextLabel")
+creatorDisplayNameLbl.Name = "CreatorDisplayName"
+creatorDisplayNameLbl.Size = UDim2.new(0, 0, 1, 0)
+creatorDisplayNameLbl.AutomaticSize = Enum.AutomaticSize.X
+creatorDisplayNameLbl.BackgroundTransparency = 1
+creatorDisplayNameLbl.Text = "Iker_VLT👑"
+creatorDisplayNameLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+creatorDisplayNameLbl.TextSize = 12
+creatorDisplayNameLbl.Font = Enum.Font.GothamBold
+creatorDisplayNameLbl.LayoutOrder = 1
+creatorDisplayNameLbl.ZIndex = 35
+creatorDisplayNameLbl.Parent = creatorNameRow
+
+local creatorBadgeLbl = Instance.new("TextLabel")
+creatorBadgeLbl.Name = "CreatorBadge"
+creatorBadgeLbl.Size = UDim2.new(0, 0, 0, 18)
+creatorBadgeLbl.AutomaticSize = Enum.AutomaticSize.X
+creatorBadgeLbl.BackgroundColor3 = Color3.fromRGB(195, 145, 20)
+creatorBadgeLbl.Text = " 👑Creador👑 "
+creatorBadgeLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+creatorBadgeLbl.TextSize = 9.5
+creatorBadgeLbl.Font = Enum.Font.GothamBold
+creatorBadgeLbl.LayoutOrder = 2
+creatorBadgeLbl.ZIndex = 35
+creatorBadgeLbl.Parent = creatorNameRow
+Instance.new("UICorner", creatorBadgeLbl).CornerRadius = UDim.new(0, 6)
+
+local creatorHandleLbl = Instance.new("TextLabel")
+creatorHandleLbl.Name = "CreatorHandle"
+creatorHandleLbl.Size = UDim2.new(1, -6, 0, 18)
+creatorHandleLbl.Position = UDim2.new(0, 0, 0, 36)
+creatorHandleLbl.BackgroundTransparency = 1
+creatorHandleLbl.Text = "iker_vlt"
+creatorHandleLbl.TextColor3 = Color3.fromRGB(165, 175, 205)
+creatorHandleLbl.TextSize = 11
+creatorHandleLbl.Font = Enum.Font.GothamMedium
+creatorHandleLbl.TextXAlignment = Enum.TextXAlignment.Left
+creatorHandleLbl.ZIndex = 35
+creatorHandleLbl.Parent = creatorRightFrame
+
+local adminsHeaderLbl = Instance.new("TextLabel")
+adminsHeaderLbl.Name = "AdminsHeader"
+adminsHeaderLbl.Size = UDim2.new(1, -4, 0, 20)
+adminsHeaderLbl.BackgroundTransparency = 1
+adminsHeaderLbl.Text = "Administradores:"
+adminsHeaderLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+adminsHeaderLbl.TextSize = 12
+adminsHeaderLbl.Font = Enum.Font.GothamBold
+adminsHeaderLbl.TextXAlignment = Enum.TextXAlignment.Left
+adminsHeaderLbl.LayoutOrder = 2
+adminsHeaderLbl.ZIndex = 32
+adminsHeaderLbl.Parent = creditsScroll
+
+local function createAdminRow(orderIdx, userId)
+	local row = Instance.new("Frame")
+	row.Name = "AdminRow_" .. tostring(userId)
+	row.Size = UDim2.new(1, -4, 0, 48)
+	row.BackgroundColor3 = Color3.fromRGB(14, 15, 22)
+	row.BackgroundTransparency = 0.2
+	row.BorderSizePixel = 0
+	row.LayoutOrder = orderIdx
+	row.ZIndex = 32
+	row.Parent = creditsScroll
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 10)
+
+	local avatar = Instance.new("ImageLabel")
+	avatar.Name = "AdminAvatar"
+	avatar.Size = UDim2.new(0, 36, 0, 36)
+	avatar.Position = UDim2.new(0, 8, 0.5, -18)
+	avatar.BackgroundColor3 = Color3.fromRGB(22, 24, 32)
+	avatar.BorderSizePixel = 0
+	avatar.Image = ""
+	avatar.ZIndex = 33
+	avatar.Parent = row
+	Instance.new("UICorner", avatar).CornerRadius = UDim.new(1, 0)
+
+	local infoFrame = Instance.new("Frame")
+	infoFrame.Size = UDim2.new(1, -54, 1, -6)
+	infoFrame.Position = UDim2.new(0, 50, 0, 3)
+	infoFrame.BackgroundTransparency = 1
+	infoFrame.ZIndex = 33
+	infoFrame.Parent = row
+
+	local topLine = Instance.new("Frame")
+	topLine.Size = UDim2.new(1, 0, 0, 20)
+	topLine.Position = UDim2.new(0, 0, 0, 0)
+	topLine.BackgroundTransparency = 1
+	topLine.ZIndex = 34
+	topLine.Parent = infoFrame
+
+	local topList = Instance.new("UIListLayout")
+	topList.FillDirection = Enum.FillDirection.Horizontal
+	topList.VerticalAlignment = Enum.VerticalAlignment.Center
+	topList.SortOrder = Enum.SortOrder.LayoutOrder
+	topList.Padding = UDim.new(0, 6)
+	topList.Parent = topLine
+
+	local dispLbl = Instance.new("TextLabel")
+	dispLbl.Name = "DisplayName"
+	dispLbl.Size = UDim2.new(0, 0, 1, 0)
+	dispLbl.AutomaticSize = Enum.AutomaticSize.X
+	dispLbl.BackgroundTransparency = 1
+	dispLbl.Text = "Cargando (" .. tostring(userId) .. ")..."
+	dispLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+	dispLbl.TextSize = 11
+	dispLbl.Font = Enum.Font.GothamBold
+	dispLbl.LayoutOrder = 1
+	dispLbl.ZIndex = 35
+	dispLbl.Parent = topLine
+
+	local adminBadge = Instance.new("TextLabel")
+	adminBadge.Name = "AdminBadge"
+	adminBadge.Size = UDim2.new(0, 0, 0, 17)
+	adminBadge.AutomaticSize = Enum.AutomaticSize.X
+	adminBadge.BackgroundColor3 = Color3.fromRGB(45, 115, 215)
+	adminBadge.Text = " 🛠️Administrador🛠️ "
+	adminBadge.TextColor3 = Color3.fromRGB(255, 255, 255)
+	adminBadge.TextSize = 9
+	adminBadge.Font = Enum.Font.GothamBold
+	adminBadge.LayoutOrder = 2
+	adminBadge.ZIndex = 35
+	adminBadge.Parent = topLine
+	Instance.new("UICorner", adminBadge).CornerRadius = UDim.new(0, 6)
+
+	local userLbl = Instance.new("TextLabel")
+	userLbl.Name = "Username"
+	userLbl.Size = UDim2.new(1, -4, 0, 16)
+	userLbl.Position = UDim2.new(0, 0, 0, 21)
+	userLbl.BackgroundTransparency = 1
+	userLbl.Text = "@..."
+	userLbl.TextColor3 = Color3.fromRGB(160, 170, 195)
+	userLbl.TextSize = 10
+	userLbl.Font = Enum.Font.Gotham
+	userLbl.TextXAlignment = Enum.TextXAlignment.Left
+	userLbl.ZIndex = 35
+	userLbl.Parent = infoFrame
+
+	task.spawn(function()
+		local okThumb, thumbUrl = pcall(function()
+			return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+		end)
+		if okThumb and type(thumbUrl) == "string" and avatar.Parent then
+			avatar.Image = thumbUrl
+		end
+
+		local okInfo, infos = pcall(function()
+			return UserService:GetUserInfosByUserIdsAsync({ userId })
+		end)
+		if okInfo and type(infos) == "table" and infos[1] and dispLbl.Parent and userLbl.Parent then
+			dispLbl.Text = infos[1].DisplayName or tostring(userId)
+			userLbl.Text = infos[1].Username and ("@" .. infos[1].Username) or ("ID: " .. tostring(userId))
+		elseif dispLbl.Parent and userLbl.Parent then
+			dispLbl.Text = "Usuario " .. tostring(userId)
+			userLbl.Text = "ID: " .. tostring(userId)
+		end
+	end)
+end
+
+for idx, adminId in ipairs(ADMIN_USER_IDS) do
+	createAdminRow(2 + idx, adminId)
+end
+
+local continueCreditsBtn = Instance.new("TextButton")
+continueCreditsBtn.Name = "ContinueToEmotesBtn"
+continueCreditsBtn.Size = UDim2.new(1, -20, 0, 30)
+continueCreditsBtn.Position = UDim2.new(0, 10, 1, -36)
+continueCreditsBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 240)
+continueCreditsBtn.Text = "Entrar a Hyper Emotes"
+continueCreditsBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+continueCreditsBtn.TextSize = 11
+continueCreditsBtn.Font = Enum.Font.GothamBold
+continueCreditsBtn.ZIndex = 32
+continueCreditsBtn.Parent = creditsFrame
+Instance.new("UICorner", continueCreditsBtn).CornerRadius = UDim.new(0, 8)
+
+continueCreditsBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	creditsFrame.Visible = false
+	mainFrame.Visible = true
+end)
+
+local topBar = Instance.new("Frame")
+topBar.Name = "TopBar"
+topBar.Size = UDim2.new(1, 0, 0, 38)
+topBar.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+topBar.BackgroundTransparency = 0.25
+topBar.BorderSizePixel = 0
+topBar.Parent = mainFrame
+
+Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 14)
+
+local topFix = Instance.new("Frame")
+topFix.Size = UDim2.new(1, 0, 0, 12)
+topFix.Position = UDim2.new(0, 0, 1, -12)
+topFix.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+topFix.BackgroundTransparency = 0.25
+topFix.BorderSizePixel = 0
+topFix.Parent = topBar
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -96, 0, 18)
+titleLabel.Position = UDim2.new(0, 12, 0, 3)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "Hyper Emotes"
+titleLabel.TextColor3 = Color3.fromRGB(245, 245, 250)
+titleLabel.TextSize = 13
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = topBar
+
+local versionLabel = Instance.new("TextLabel")
+versionLabel.Name = "VersionLabel"
+versionLabel.Size = UDim2.new(1, -96, 0, 13)
+versionLabel.Position = UDim2.new(0, 12, 0, 20)
+versionLabel.BackgroundTransparency = 1
+versionLabel.Text = "v5.9"
+versionLabel.TextColor3 = Color3.fromRGB(155, 165, 190)
+versionLabel.TextSize = 9.5
+versionLabel.Font = Enum.Font.GothamMedium
+versionLabel.TextXAlignment = Enum.TextXAlignment.Left
+versionLabel.Parent = topBar
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 26, 0, 22)
+minBtn.Position = UDim2.new(1, -62, 0.5, -11)
+minBtn.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+minBtn.BackgroundTransparency = 0.15
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.fromRGB(240, 240, 240)
+minBtn.TextSize = 15
+minBtn.Font = Enum.Font.GothamBold
+minBtn.Parent = topBar
+
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 7)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 26, 0, 22)
+closeBtn.Position = UDim2.new(1, -32, 0.5, -11)
+closeBtn.BackgroundColor3 = Color3.fromRGB(175, 45, 55)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.TextSize = 12
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.Parent = topBar
+
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 7)
+
+-- ==========================================
+-- CUADRITO DERECHO: CONFIGURACIÓN DE EMOTES
+-- ==========================================
+local settingsFrame = Instance.new("Frame")
+settingsFrame.Name = "EmoteSettingsSidePanel"
+settingsFrame.Size = UDim2.new(0, SETTINGS_W, 0, MAIN_H)
+settingsFrame.Position = UDim2.new(0, MAIN_W + 8, 0, 0)
+settingsFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+settingsFrame.BackgroundTransparency = 0.20
+settingsFrame.BorderSizePixel = 0
+settingsFrame.Visible = true
+settingsFrame.Active = true
+settingsFrame.Parent = mainFrame
+
+Instance.new("UICorner", settingsFrame).CornerRadius = UDim.new(0, 14)
+
+local settingsStroke = Instance.new("UIStroke")
+settingsStroke.Color = Color3.fromRGB(70, 75, 95)
+settingsStroke.Thickness = 1.5
+settingsStroke.Parent = settingsFrame
+
+local settingsHeader = Instance.new("TextLabel")
+settingsHeader.Name = "SettingsHeader"
+settingsHeader.Size = UDim2.new(1, -12, 0, 30)
+settingsHeader.Position = UDim2.new(0, 6, 0, 4)
+settingsHeader.BackgroundTransparency = 1
+settingsHeader.Text = "Configuración"
+settingsHeader.TextColor3 = Color3.fromRGB(250, 250, 255)
+settingsHeader.TextSize = 13
+settingsHeader.Font = Enum.Font.GothamBold
+settingsHeader.Parent = settingsFrame
+
+local settingsScroll = Instance.new("ScrollingFrame")
+settingsScroll.Name = "SettingsScroll"
+settingsScroll.Size = UDim2.new(1, -10, 1, -74)
+settingsScroll.Position = UDim2.new(0, 5, 0, 34)
+settingsScroll.BackgroundTransparency = 1
+settingsScroll.ScrollBarThickness = 3
+settingsScroll.ScrollBarImageColor3 = Color3.fromRGB(95, 105, 130)
+settingsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+settingsScroll.Parent = settingsFrame
+
+local settingsList = Instance.new("UIListLayout")
+settingsList.SortOrder = Enum.SortOrder.LayoutOrder
+settingsList.Padding = UDim.new(0, 6)
+settingsList.Parent = settingsScroll
+
+local settingsPad = Instance.new("UIPadding")
+settingsPad.PaddingTop = UDim.new(0, 2)
+settingsPad.PaddingBottom = UDim.new(0, 4)
+settingsPad.PaddingLeft = UDim.new(0, 2)
+settingsPad.PaddingRight = UDim.new(0, 2)
+settingsPad.Parent = settingsScroll
+
+settingsList:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	settingsScroll.CanvasSize = UDim2.new(0, 0, 0, settingsList.AbsoluteContentSize.Y + 8)
+end)
+
+local resetConfigBtn = Instance.new("TextButton")
+resetConfigBtn.Name = "ResetConfigBtn"
+resetConfigBtn.Size = UDim2.new(1, -12, 0, 28)
+resetConfigBtn.Position = UDim2.new(0, 6, 1, -34)
+resetConfigBtn.BackgroundColor3 = Color3.fromRGB(165, 50, 55)
+resetConfigBtn.Text = "Restablecer configuración"
+resetConfigBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+resetConfigBtn.TextSize = 10
+resetConfigBtn.TextWrapped = true
+resetConfigBtn.Font = Enum.Font.GothamBold
+resetConfigBtn.Parent = settingsFrame
+
+Instance.new("UICorner", resetConfigBtn).CornerRadius = UDim.new(0, 8)
+
+local function makeToggleRow(orderIndex, titleText, initialState, onChanged, customLabels)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -4, 0, 38)
+	row.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
+	row.BackgroundTransparency = 0.25
+	row.BorderSizePixel = 0
+	row.LayoutOrder = orderIndex
+	row.Parent = settingsScroll
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -8, 0, 15)
+	lbl.Position = UDim2.new(0, 4, 0, 1)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = titleText
+	lbl.TextColor3 = Color3.fromRGB(225, 225, 240)
+	lbl.TextSize = 9.5
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextTruncate = Enum.TextTruncate.AtEnd
+	lbl.Parent = row
+
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -8, 0, 18)
+	btn.Position = UDim2.new(0, 4, 0, 17)
+	btn.BorderSizePixel = 0
+	btn.TextSize = 9.5
+	btn.Font = Enum.Font.GothamBold
+	btn.Parent = row
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+	local state = initialState == true
+	local activeText = (customLabels and customLabels.activeText) or "Activado"
+	local inactiveText = (customLabels and customLabels.inactiveText) or "Desactivado"
+	local activeColor = (customLabels and customLabels.activeColor) or Color3.fromRGB(45, 165, 95)
+	local inactiveColor = (customLabels and customLabels.inactiveColor) or Color3.fromRGB(48, 48, 58)
+	local inactiveTextColor = (customLabels and customLabels.inactiveTextColor) or Color3.fromRGB(205, 205, 220)
+
+	local function paint()
+		if state then
+			btn.Text = activeText
+			btn.BackgroundColor3 = activeColor
+			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		else
+			btn.Text = inactiveText
+			btn.BackgroundColor3 = inactiveColor
+			btn.TextColor3 = inactiveTextColor
+		end
+	end
+	paint()
+
+	btn.MouseButton1Click:Connect(function()
+		playMenuClickSound()
+		state = not state
+		paint()
+		if onChanged then
+			onChanged(state)
+		end
+	end)
+
+	return {
+		setState = function(newVal)
+			state = newVal == true
+			paint()
+		end,
+		getState = function()
+			return state
+		end
+	}
+end
+
+local function makeSliderBoxRow(orderIndex, titleText, minVal, maxVal, stepDecimals, initialVal, editableBox, onValueChanged)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -4, 0, 46)
+	row.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
+	row.BackgroundTransparency = 0.25
+	row.BorderSizePixel = 0
+	row.LayoutOrder = orderIndex
+	row.Parent = settingsScroll
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -54, 0, 17)
+	lbl.Position = UDim2.new(0, 4, 0, 2)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = titleText
+	lbl.TextColor3 = Color3.fromRGB(225, 225, 240)
+	lbl.TextSize = 9.5
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextTruncate = Enum.TextTruncate.AtEnd
+	lbl.Parent = row
+
+	local fmt = "%." .. tostring(stepDecimals) .. "f"
+	local mult = 10 ^ stepDecimals
+	local currentVal = math.clamp(tonumber(initialVal) or minVal, minVal, maxVal)
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(0, 44, 0, 17)
+	box.Position = UDim2.new(1, -48, 0, 2)
+	box.BackgroundColor3 = Color3.fromRGB(24, 26, 34)
+	box.Text = string.format(fmt, currentVal)
+	box.TextColor3 = Color3.fromRGB(115, 215, 145)
+	box.TextSize = 9.5
+	box.Font = Enum.Font.GothamBold
+	box.ClearTextOnFocus = false
+	box.TextEditable = editableBox == true
+	box.Parent = row
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 5)
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(1, -12, 0, 8)
+	track.Position = UDim2.new(0, 6, 0, 29)
+	track.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+	track.BorderSizePixel = 0
+	track.Parent = row
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.new(0, 0, 1, 0)
+	fill.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	-- Rectángulo pequeño redondeado como indicador del slider (transparencia 0.36)
+	local thumbRect = Instance.new("Frame")
+	thumbRect.Name = "ThumbRect"
+	thumbRect.Size = UDim2.new(0, 10, 0, 16)
+	thumbRect.AnchorPoint = Vector2.new(0.5, 0.5)
+	thumbRect.Position = UDim2.new(0, 0, 0.5, 0)
+	thumbRect.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	thumbRect.BackgroundTransparency = 0.36
+	thumbRect.BorderSizePixel = 0
+	thumbRect.ZIndex = 3
+	thumbRect.Parent = track
+	Instance.new("UICorner", thumbRect).CornerRadius = UDim.new(0, 4)
+
+	local function applyVal(v, triggerCb, updateBox)
+		local num = tonumber(v)
+		if not num then
+			if updateBox then
+				box.Text = string.format(fmt, currentVal)
+			end
+			return
+		end
+		local snapped = math.floor(num * mult + 0.5) / mult
+		currentVal = math.clamp(snapped, minVal, maxVal)
+		local span = math.max(0.0001, maxVal - minVal)
+		local ratio = math.clamp((currentVal - minVal) / span, 0, 1)
+		fill.Size = UDim2.new(ratio, 0, 1, 0)
+		thumbRect.Position = UDim2.new(ratio, 0, 0.5, 0)
+		if updateBox then
+			box.Text = string.format(fmt, currentVal)
+		end
+		if triggerCb and onValueChanged then
+			onValueChanged(currentVal)
+		end
+	end
+
+	applyVal(currentVal, false, true)
+
+	local draggingThis = false
+	local function setFromX(x)
+		local absX = track.AbsolutePosition.X
+		local absW = math.max(1, track.AbsoluteSize.X)
+		local ratio = math.clamp((x - absX) / absW, 0, 1)
+		applyVal(minVal + ratio * (maxVal - minVal), true, true)
+	end
+
+	track.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			playMenuClickSound()
+			draggingThis = true
+			isDraggingAnySlider = true
+			setFromX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if draggingThis and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			setFromX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if draggingThis then
+				draggingThis = false
+				isDraggingAnySlider = false
+			end
+		end
+	end)
+
+	if editableBox then
+		box.FocusLost:Connect(function()
+			local cleaned = string.gsub(box.Text, ",", ".")
+			local parsed = tonumber(cleaned)
+			if parsed then
+				local upper = (maxVal == MAX_SPEED) and MAX_SPEED or math.max(maxVal, parsed)
+				local snapped = math.floor(parsed * mult + 0.5) / mult
+				currentVal = math.clamp(snapped, minVal, upper)
+				local ratio = math.clamp((currentVal - minVal) / math.max(0.0001, maxVal - minVal), 0, 1)
+				fill.Size = UDim2.new(ratio, 0, 1, 0)
+				thumbRect.Position = UDim2.new(ratio, 0, 0.5, 0)
+				box.Text = string.format(fmt, currentVal)
+				if onValueChanged then
+					onValueChanged(currentVal)
+				end
+			else
+				box.Text = string.format(fmt, currentVal)
+			end
+		end)
+	end
+
+	return {
+		setValue = function(v, triggerCb)
+			applyVal(v, triggerCb, true)
+		end,
+		setDisplayOnly = function(v, customMax)
+			local num = tonumber(v)
+			if not num then return end
+			local effMax = customMax or maxVal
+			currentVal = math.max(0, num)
+			local ratio = math.clamp(currentVal / math.max(0.01, effMax), 0, 1)
+			fill.Size = UDim2.new(ratio, 0, 1, 0)
+			thumbRect.Position = UDim2.new(ratio, 0, 0.5, 0)
+			box.Text = string.format(fmt, currentVal)
+		end
+	}
+end
+
+local stopMoveToggle = makeToggleRow(1, "Parar emote al moverse", emoteConfig.stopOnMove, function(val)
+	emoteConfig.stopOnMove = val
+	applyLiveConfigToActiveTrack()
+end)
+
+local loopToggle = makeToggleRow(2, "En bucle", emoteConfig.loopEmote, function(val)
+	emoteConfig.loopEmote = val
+	applyLiveConfigToActiveTrack()
+end)
+
+local freezePoseToggle = makeToggleRow(3, "Congelar pose", emoteConfig.freezePose, function(val)
+	emoteConfig.freezePose = val
+	applyLiveConfigToActiveTrack()
+end, {
+	activeText = "Descongelar",
+	inactiveText = "Congelar",
+	activeColor = Color3.fromRGB(55, 130, 235),
+	inactiveColor = Color3.fromRGB(48, 48, 58),
+	inactiveTextColor = Color3.fromRGB(225, 230, 245),
+})
+
+local speedSliderCtrl = makeSliderBoxRow(4, "Velocidad", MIN_SPEED, MAX_SPEED, 1, emoteConfig.speed, true, function(val)
+	emoteConfig.speed = val
+	applyLiveConfigToActiveTrack()
+end)
+
+local timePosSliderCtrl = makeSliderBoxRow(5, "Posición de tiempo", 0.0, 5.0, 2, emoteConfig.timePos, false, function(val)
+	applyTimePositionToActiveTrack(val)
+end)
+
+local weightSliderCtrl = makeSliderBoxRow(6, "Peso", 0.0, 1.0, 2, emoteConfig.weight, true, function(val)
+	emoteConfig.weight = val
+	applyLiveConfigToActiveTrack()
+end)
+
+local fadeInSliderCtrl = makeSliderBoxRow(7, "Fundido de entrada", 0.0, 2.0, 2, emoteConfig.fadeIn, false, function(val)
+	emoteConfig.fadeIn = val
+end)
+
+local fadeOutSliderCtrl = makeSliderBoxRow(8, "Fundido de salida", 0.0, 2.0, 2, emoteConfig.fadeOut, true, function(val)
+	emoteConfig.fadeOut = val
+end)
+
+local stopOthersToggle = makeToggleRow(9, "Detener otras animaciones al reproducir", emoteConfig.stopOthers, function(val)
+	emoteConfig.stopOthers = val
+	if val and activeTrack then
+		local _, animator = getCharacterAnimator()
+		stopOtherAnimations(animator, activeTrack)
+	end
+end)
+
+local highPrioToggle = makeToggleRow(10, "Alta prioridad", emoteConfig.highPriority, function(val)
+	emoteConfig.highPriority = val
+	applyLiveConfigToActiveTrack()
+end)
+
+local clickSoundToggle = makeToggleRow(11, "Sonido de clic", emoteConfig.clickSoundEnabled, function(val)
+	emoteConfig.clickSoundEnabled = val
+	if val then
+		playMenuClickSound()
+	end
+end)
+
+local clickVolumeSliderCtrl = makeSliderBoxRow(12, "Volumen de clic", 0.0, 1.0, 2, emoteConfig.clickSoundVolume, true, function(val)
+	emoteConfig.clickSoundVolume = val
+end)
+
+syncTimeUi = function(posSec, totalLen)
+	if not isDraggingAnySlider then
+		timePosSliderCtrl.setDisplayOnly(posSec, totalLen)
+	end
+end
+
+syncSettingsUi = function()
+	stopMoveToggle.setState(emoteConfig.stopOnMove)
+	loopToggle.setState(emoteConfig.loopEmote)
+	freezePoseToggle.setState(emoteConfig.freezePose)
+	speedSliderCtrl.setValue(emoteConfig.speed, false)
+	timePosSliderCtrl.setValue(emoteConfig.timePos, false)
+	weightSliderCtrl.setValue(emoteConfig.weight, false)
+	fadeInSliderCtrl.setValue(emoteConfig.fadeIn, false)
+	fadeOutSliderCtrl.setValue(emoteConfig.fadeOut, false)
+	stopOthersToggle.setState(emoteConfig.stopOthers)
+	highPrioToggle.setState(emoteConfig.highPriority)
+	clickSoundToggle.setState(emoteConfig.clickSoundEnabled)
+	clickVolumeSliderCtrl.setValue(emoteConfig.clickSoundVolume, false)
+end
+
+resetConfigBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	emoteConfig.stopOnMove = DEFAULTS.stopOnMove
+	emoteConfig.loopEmote = DEFAULTS.loopEmote
+	emoteConfig.freezePose = DEFAULTS.freezePose
+	emoteConfig.speed = DEFAULTS.speed
+	emoteConfig.timePos = DEFAULTS.timePos
+	emoteConfig.weight = DEFAULTS.weight
+	emoteConfig.fadeIn = DEFAULTS.fadeIn
+	emoteConfig.fadeOut = DEFAULTS.fadeOut
+	emoteConfig.stopOthers = DEFAULTS.stopOthers
+	emoteConfig.highPriority = DEFAULTS.highPriority
+	emoteConfig.clickSoundEnabled = DEFAULTS.clickSoundEnabled
+	emoteConfig.clickSoundVolume = DEFAULTS.clickSoundVolume
+	syncSettingsUi()
+	applyLiveConfigToActiveTrack()
+	applyTimePositionToActiveTrack(emoteConfig.timePos)
+end)
+
+-- ==========================================
+-- BOTÓN FE REABRIR
+-- ==========================================
+local feButton = Instance.new("TextButton")
+feButton.Name = "FE_ReopenBtn"
+feButton.Size = UDim2.new(0, 48, 0, 48)
+feButton.Position = UDim2.new(0, 16, 0.5, -24)
+feButton.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+feButton.BackgroundTransparency = 0.18
+feButton.Text = "FE"
+feButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+feButton.TextSize = 17
+feButton.Font = Enum.Font.GothamBlack
+feButton.Visible = false
+feButton.Active = true
+feButton.Parent = screenGui
+
+Instance.new("UICorner", feButton).CornerRadius = UDim.new(0, 13)
+
+local feStroke = Instance.new("UIStroke")
+feStroke.Thickness = 2.5
+feStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+feStroke.Parent = feButton
+
+local feGradient = Instance.new("UIGradient")
+feGradient.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 60)),
+	ColorSequenceKeypoint.new(0.20, Color3.fromRGB(255, 180, 0)),
+	ColorSequenceKeypoint.new(0.40, Color3.fromRGB(0, 255, 120)),
+	ColorSequenceKeypoint.new(0.60, Color3.fromRGB(0, 180, 255)),
+	ColorSequenceKeypoint.new(0.80, Color3.fromRGB(165, 60, 255)),
+	ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 60))
+})
+feGradient.Parent = feStroke
+
+local rainbowAngle = 0
+RunService.RenderStepped:Connect(function(dt)
+	if feButton.Visible then
+		rainbowAngle = (rainbowAngle + dt * 130) % 360
+		feGradient.Rotation = rainbowAngle
+	end
+end)
+
+-- ==========================================
+-- CUERPO PRINCIPAL DE EMOTES
+-- ==========================================
+local bodyFrame = Instance.new("Frame")
+bodyFrame.Name = "BodyFrame"
+bodyFrame.Size = UDim2.new(1, -16, 1, -46)
+bodyFrame.Position = UDim2.new(0, 8, 0, 42)
+bodyFrame.BackgroundTransparency = 1
+bodyFrame.Parent = mainFrame
+
+local searchBox = Instance.new("TextBox")
+searchBox.Size = UDim2.new(1, -154, 0, 28)
+searchBox.Position = UDim2.new(0, 0, 0, 0)
+searchBox.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+searchBox.BackgroundTransparency = 0.25
+searchBox.PlaceholderText = "Buscar emote o ID..."
+searchBox.PlaceholderColor3 = Color3.fromRGB(140, 140, 155)
+searchBox.Text = ""
+searchBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+searchBox.TextSize = 11
+searchBox.Font = Enum.Font.Gotham
+searchBox.ClearTextOnFocus = false
+searchBox.Parent = bodyFrame
+
+Instance.new("UICorner", searchBox).CornerRadius = UDim.new(0, 9)
+
+local pinnedTabBtn = Instance.new("TextButton")
+pinnedTabBtn.Size = UDim2.new(0, 72, 0, 28)
+pinnedTabBtn.Position = UDim2.new(1, -148, 0, 0)
+pinnedTabBtn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+pinnedTabBtn.BackgroundTransparency = 0.2
+pinnedTabBtn.Text = "📌 Anclados"
+pinnedTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+pinnedTabBtn.TextSize = 10
+pinnedTabBtn.Font = Enum.Font.GothamBold
+pinnedTabBtn.Parent = bodyFrame
+
+Instance.new("UICorner", pinnedTabBtn).CornerRadius = UDim.new(0, 9)
+
+local favTabBtn = Instance.new("TextButton")
+favTabBtn.Size = UDim2.new(0, 70, 0, 28)
+favTabBtn.Position = UDim2.new(1, -70, 0, 0)
+favTabBtn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+favTabBtn.BackgroundTransparency = 0.2
+favTabBtn.Text = "⭐️ Favoritos"
+favTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+favTabBtn.TextSize = 10
+favTabBtn.Font = Enum.Font.GothamBold
+favTabBtn.Parent = bodyFrame
+
+Instance.new("UICorner", favTabBtn).CornerRadius = UDim.new(0, 9)
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -76, 0, 18)
+statusLabel.Position = UDim2.new(0, 0, 0, 30)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = ""
+statusLabel.TextColor3 = Color3.fromRGB(175, 175, 195)
+statusLabel.TextSize = 11
+statusLabel.Font = Enum.Font.GothamBold
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.Visible = false
+statusLabel.Parent = bodyFrame
+
+local backBtn = Instance.new("TextButton")
+backBtn.Size = UDim2.new(0, 70, 0, 18)
+backBtn.Position = UDim2.new(1, -70, 0, 30)
+backBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 65)
+backBtn.Text = "Volver"
+backBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+backBtn.TextSize = 10
+backBtn.Font = Enum.Font.GothamBold
+backBtn.Visible = false
+backBtn.Parent = bodyFrame
+
+Instance.new("UICorner", backBtn).CornerRadius = UDim.new(0, 6)
+
+local scrollFrame = Instance.new("ScrollingFrame")
+scrollFrame.Name = "CardsScroll"
+scrollFrame.Size = UDim2.new(1, 0, 1, -78)
+scrollFrame.Position = UDim2.new(0, 0, 0, 48)
+scrollFrame.BackgroundTransparency = 1
+scrollFrame.ScrollBarThickness = 4
+scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(90, 90, 115)
+scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+scrollFrame.Parent = bodyFrame
+
+local gridLayout = Instance.new("UIGridLayout")
+gridLayout.CellSize = UDim2.new(0, 126, 0, 184)
+gridLayout.CellPadding = UDim2.new(0, 8, 0, 8)
+gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+gridLayout.Parent = scrollFrame
+
+local gridPadding = Instance.new("UIPadding")
+gridPadding.PaddingTop = UDim.new(0, 3)
+gridPadding.PaddingBottom = UDim.new(0, 6)
+gridPadding.PaddingLeft = UDim.new(0, 2)
+gridPadding.PaddingRight = UDim.new(0, 2)
+gridPadding.Parent = scrollFrame
+
+gridLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	scrollFrame.CanvasSize = UDim2.new(0, 0, 0, gridLayout.AbsoluteContentSize.Y + 12)
+end)
+
+-- ==========================================
+-- INDICADOR DE CARGA (CÍRCULO GIRANDO + "Cargando…")
+-- ==========================================
+local loadingOverlay = Instance.new("Frame")
+loadingOverlay.Name = "LoadingSpinnerOverlay"
+loadingOverlay.Size = UDim2.new(1, 0, 1, -78)
+loadingOverlay.Position = UDim2.new(0, 0, 0, 48)
+loadingOverlay.BackgroundColor3 = Color3.fromRGB(8, 8, 12)
+loadingOverlay.BackgroundTransparency = 0.25
+loadingOverlay.BorderSizePixel = 0
+loadingOverlay.Visible = false
+loadingOverlay.ZIndex = 14
+loadingOverlay.Parent = bodyFrame
+Instance.new("UICorner", loadingOverlay).CornerRadius = UDim.new(0, 10)
+
+local spinnerRing = Instance.new("Frame")
+spinnerRing.Name = "SpinnerCircle"
+spinnerRing.Size = UDim2.new(0, 34, 0, 34)
+spinnerRing.Position = UDim2.new(0.5, -17, 0.5, -24)
+spinnerRing.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
+spinnerRing.BackgroundTransparency = 0.35
+spinnerRing.BorderSizePixel = 0
+spinnerRing.ZIndex = 15
+spinnerRing.Parent = loadingOverlay
+Instance.new("UICorner", spinnerRing).CornerRadius = UDim.new(1, 0)
+
+local spinnerStroke = Instance.new("UIStroke")
+spinnerStroke.Color = Color3.fromRGB(95, 155, 255)
+spinnerStroke.Thickness = 3.5
+spinnerStroke.Parent = spinnerRing
+
+local spinnerGradient = Instance.new("UIGradient")
+spinnerGradient.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.00, Color3.fromRGB(95, 155, 255)),
+	ColorSequenceKeypoint.new(0.65, Color3.fromRGB(95, 155, 255)),
+	ColorSequenceKeypoint.new(0.75, Color3.fromRGB(25, 28, 38)),
+	ColorSequenceKeypoint.new(1.00, Color3.fromRGB(25, 28, 38)),
+})
+spinnerGradient.Parent = spinnerStroke
+
+local loadingTextLbl = Instance.new("TextLabel")
+loadingTextLbl.Name = "LoadingLabel"
+loadingTextLbl.Size = UDim2.new(1, -16, 0, 20)
+loadingTextLbl.Position = UDim2.new(0, 8, 0.5, 16)
+loadingTextLbl.BackgroundTransparency = 1
+loadingTextLbl.Text = "Cargando…"
+loadingTextLbl.TextColor3 = Color3.fromRGB(235, 240, 255)
+loadingTextLbl.TextSize = 12
+loadingTextLbl.Font = Enum.Font.GothamBold
+loadingTextLbl.ZIndex = 15
+loadingTextLbl.Parent = loadingOverlay
+
+local minimized = false
+local spinnerAngle = 0
+RunService.RenderStepped:Connect(function(dt)
+	if loadingOverlay.Visible and mainFrame.Visible and not minimized then
+		spinnerAngle = (spinnerAngle + dt * 360) % 360
+		spinnerRing.Rotation = spinnerAngle
+	end
+end)
+
+local bottomNav = Instance.new("Frame")
+bottomNav.Name = "BottomNav"
+bottomNav.Size = UDim2.new(1, 0, 0, 26)
+bottomNav.Position = UDim2.new(0, 0, 1, -26)
+bottomNav.BackgroundTransparency = 1
+bottomNav.Parent = bodyFrame
+
+local prevPageBtn = Instance.new("TextButton")
+prevPageBtn.Name = "PrevPageBtn"
+prevPageBtn.Size = UDim2.new(0, 90, 1, 0)
+prevPageBtn.Position = UDim2.new(0, 0, 0, 0)
+prevPageBtn.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+prevPageBtn.BackgroundTransparency = 0.2
+prevPageBtn.Text = "< ATRÁS"
+prevPageBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+prevPageBtn.TextSize = 10
+prevPageBtn.Font = Enum.Font.GothamBold
+prevPageBtn.Parent = bottomNav
+
+Instance.new("UICorner", prevPageBtn).CornerRadius = UDim.new(0, 7)
+
+local pageIndicator = Instance.new("TextLabel")
+pageIndicator.Name = "PageIndicator"
+pageIndicator.Size = UDim2.new(1, -188, 1, 0)
+pageIndicator.Position = UDim2.new(0, 94, 0, 0)
+pageIndicator.BackgroundTransparency = 1
+pageIndicator.Text = "Pág 1 / 1"
+pageIndicator.TextColor3 = Color3.fromRGB(205, 205, 225)
+pageIndicator.TextSize = 11
+pageIndicator.Font = Enum.Font.GothamBold
+pageIndicator.Parent = bottomNav
+
+local nextPageBtn = Instance.new("TextButton")
+nextPageBtn.Name = "NextPageBtn"
+nextPageBtn.Size = UDim2.new(0, 90, 1, 0)
+nextPageBtn.Position = UDim2.new(1, -90, 0, 0)
+nextPageBtn.BackgroundColor3 = Color3.fromRGB(55, 95, 210)
+nextPageBtn.Text = "VER MÁS >"
+nextPageBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+nextPageBtn.TextSize = 10
+nextPageBtn.Font = Enum.Font.GothamBold
+nextPageBtn.Parent = bottomNav
+
+Instance.new("UICorner", nextPageBtn).CornerRadius = UDim.new(0, 7)
+
+-- ==========================================
+-- MENÚ DE DETALLE DEL EMOTE (AL PICAR LA IMAGEN)
+-- ==========================================
+local detailFrame = Instance.new("Frame")
+detailFrame.Name = "EmoteDetailModal"
+detailFrame.Size = UDim2.new(0, MAIN_W, 0, MAIN_H)
+detailFrame.Position = UDim2.new(0.5, -(MAIN_W + SETTINGS_W + 8) / 2, 0.5, -MAIN_H / 2)
+detailFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+detailFrame.BackgroundTransparency = 0.14
+detailFrame.BorderSizePixel = 0
+detailFrame.ZIndex = 20
+detailFrame.Visible = false
+detailFrame.Active = true
+detailFrame.Parent = screenGui
+
+Instance.new("UICorner", detailFrame).CornerRadius = UDim.new(0, 14)
+
+local detailStroke = Instance.new("UIStroke")
+detailStroke.Color = Color3.fromRGB(85, 85, 105)
+detailStroke.Thickness = 1.5
+detailStroke.Parent = detailFrame
+
+local detailTopBar = Instance.new("Frame")
+detailTopBar.Size = UDim2.new(1, 0, 0, 34)
+detailTopBar.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+detailTopBar.BackgroundTransparency = 0.25
+detailTopBar.BorderSizePixel = 0
+detailTopBar.ZIndex = 21
+detailTopBar.Parent = detailFrame
+
+Instance.new("UICorner", detailTopBar).CornerRadius = UDim.new(0, 14)
+
+local detailTitle = Instance.new("TextLabel")
+detailTitle.Size = UDim2.new(1, -48, 1, 0)
+detailTitle.Position = UDim2.new(0, 12, 0, 0)
+detailTitle.BackgroundTransparency = 1
+detailTitle.Text = "Detalle del Emote"
+detailTitle.TextColor3 = Color3.fromRGB(245, 245, 250)
+detailTitle.TextSize = 13
+detailTitle.Font = Enum.Font.GothamBold
+detailTitle.TextXAlignment = Enum.TextXAlignment.Left
+detailTitle.ZIndex = 22
+detailTitle.Parent = detailTopBar
+
+local detailCloseBtn = Instance.new("TextButton")
+detailCloseBtn.Size = UDim2.new(0, 26, 0, 22)
+detailCloseBtn.Position = UDim2.new(1, -32, 0.5, -11)
+detailCloseBtn.BackgroundColor3 = Color3.fromRGB(175, 45, 55)
+detailCloseBtn.Text = "X"
+detailCloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+detailCloseBtn.TextSize = 11
+detailCloseBtn.Font = Enum.Font.GothamBold
+detailCloseBtn.ZIndex = 22
+detailCloseBtn.Parent = detailTopBar
+
+Instance.new("UICorner", detailCloseBtn).CornerRadius = UDim.new(0, 6)
+
+local detailThumb = Instance.new("ImageLabel")
+detailThumb.Size = UDim2.new(0, 74, 0, 74)
+detailThumb.Position = UDim2.new(0.5, -37, 0, 38)
+detailThumb.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+detailThumb.BackgroundTransparency = 0.25
+detailThumb.BorderSizePixel = 0
+detailThumb.Image = ""
+detailThumb.ZIndex = 21
+detailThumb.Parent = detailFrame
+
+Instance.new("UICorner", detailThumb).CornerRadius = UDim.new(0, 12)
+
+local detailEmoteName = Instance.new("TextLabel")
+detailEmoteName.Size = UDim2.new(1, -20, 0, 20)
+detailEmoteName.Position = UDim2.new(0, 10, 0, 114)
+detailEmoteName.BackgroundTransparency = 1
+detailEmoteName.Text = "Nombre del emote"
+detailEmoteName.TextColor3 = Color3.fromRGB(255, 255, 255)
+detailEmoteName.TextSize = 13
+detailEmoteName.Font = Enum.Font.GothamBold
+detailEmoteName.TextTruncate = Enum.TextTruncate.AtEnd
+detailEmoteName.ZIndex = 21
+detailEmoteName.Parent = detailFrame
+
+local creatorRow = Instance.new("Frame")
+creatorRow.Size = UDim2.new(1, -20, 0, 36)
+creatorRow.Position = UDim2.new(0, 10, 0, 136)
+creatorRow.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+creatorRow.BackgroundTransparency = 0.3
+creatorRow.BorderSizePixel = 0
+creatorRow.ZIndex = 21
+creatorRow.Parent = detailFrame
+
+Instance.new("UICorner", creatorRow).CornerRadius = UDim.new(0, 9)
+
+local porLabel = Instance.new("TextLabel")
+porLabel.Size = UDim2.new(0, 24, 1, 0)
+porLabel.Position = UDim2.new(0, 6, 0, 0)
+porLabel.BackgroundTransparency = 1
+porLabel.Text = "Por"
+porLabel.TextColor3 = Color3.fromRGB(185, 185, 200)
+porLabel.TextSize = 11
+porLabel.Font = Enum.Font.GothamBold
+porLabel.ZIndex = 22
+porLabel.Parent = creatorRow
+
+local creatorAvatar = Instance.new("ImageLabel")
+creatorAvatar.Size = UDim2.new(0, 26, 0, 26)
+creatorAvatar.Position = UDim2.new(0, 32, 0.5, -13)
+creatorAvatar.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
+creatorAvatar.BorderSizePixel = 0
+creatorAvatar.Image = ""
+creatorAvatar.ZIndex = 22
+creatorAvatar.Parent = creatorRow
+
+Instance.new("UICorner", creatorAvatar).CornerRadius = UDim.new(1, 0)
+
+local creatorTextContainer = Instance.new("Frame")
+creatorTextContainer.Size = UDim2.new(1, -68, 1, 0)
+creatorTextContainer.Position = UDim2.new(0, 64, 0, 0)
+creatorTextContainer.BackgroundTransparency = 1
+creatorTextContainer.ZIndex = 22
+creatorTextContainer.Parent = creatorRow
+
+local creatorDisplayLbl = Instance.new("TextLabel")
+creatorDisplayLbl.Size = UDim2.new(1, -16, 0, 15)
+creatorDisplayLbl.Position = UDim2.new(0, 0, 0, 3)
+creatorDisplayLbl.BackgroundTransparency = 1
+creatorDisplayLbl.Text = "Cargando creador..."
+creatorDisplayLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+creatorDisplayLbl.TextSize = 11
+creatorDisplayLbl.Font = Enum.Font.GothamBold
+creatorDisplayLbl.TextXAlignment = Enum.TextXAlignment.Left
+creatorDisplayLbl.TextTruncate = Enum.TextTruncate.AtEnd
+creatorDisplayLbl.ZIndex = 23
+creatorDisplayLbl.Parent = creatorTextContainer
+
+local creatorSubLbl = Instance.new("TextLabel")
+creatorSubLbl.Size = UDim2.new(1, -10, 0, 13)
+creatorSubLbl.Position = UDim2.new(0, 0, 0, 18)
+creatorSubLbl.BackgroundTransparency = 1
+creatorSubLbl.Text = ""
+creatorSubLbl.TextColor3 = Color3.fromRGB(155, 155, 175)
+creatorSubLbl.TextSize = 9.5
+creatorSubLbl.Font = Enum.Font.Gotham
+creatorSubLbl.TextXAlignment = Enum.TextXAlignment.Left
+creatorSubLbl.TextTruncate = Enum.TextTruncate.AtEnd
+creatorSubLbl.ZIndex = 23
+creatorSubLbl.Parent = creatorTextContainer
+
+local verifiedIcon = Instance.new("ImageLabel")
+local VERIFIED_SIZE = 10
+verifiedIcon.Size = UDim2.new(0, VERIFIED_SIZE, 0, VERIFIED_SIZE)
+verifiedIcon.Position = UDim2.new(0, 0, 0, 6)
+verifiedIcon.BackgroundTransparency = 1
+verifiedIcon.Image = VERIFIED_BADGE_ID
+verifiedIcon.Visible = false
+verifiedIcon.ZIndex = 24
+verifiedIcon.Parent = creatorTextContainer
+
+local function placeVerifiedBesideName()
+	if not verifiedIcon.Visible then return end
+	local textToMeasure = creatorDisplayLbl.Text or ""
+	local maxWidth = math.max(20, creatorDisplayLbl.AbsoluteSize.X)
+	local textWidth = 0
+
+	local okBounds, bounds = pcall(function()
+		local params = Instance.new("GetTextBoundsParams")
+		params.Text = textToMeasure
+		params.Font = creatorDisplayLbl.FontFace
+		params.Size = creatorDisplayLbl.TextSize
+		params.Width = math.huge
+		return TextService:GetTextBoundsAsync(params)
+	end)
+
+	if okBounds and bounds then
+		textWidth = bounds.X
+	else
+		local sizeVec = TextService:GetTextSize(
+			textToMeasure,
+			creatorDisplayLbl.TextSize,
+			creatorDisplayLbl.Font,
+			Vector2.new(math.huge, creatorDisplayLbl.AbsoluteSize.Y)
+		)
+		textWidth = sizeVec.X
+	end
+
+	local xPos = math.min(textWidth + 3, maxWidth + 2)
+	local yPos = creatorDisplayLbl.Position.Y.Offset + math.floor((creatorDisplayLbl.Size.Y.Offset - VERIFIED_SIZE) / 2) + 1
+	verifiedIcon.Position = UDim2.new(0, math.max(0, xPos), 0, yPos)
+end
+
+creatorDisplayLbl:GetPropertyChangedSignal("Text"):Connect(placeVerifiedBesideName)
+creatorDisplayLbl:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeVerifiedBesideName)
+
+local speedSection = Instance.new("Frame")
+speedSection.Size = UDim2.new(1, -20, 0, 50)
+speedSection.Position = UDim2.new(0, 10, 0, 178)
+speedSection.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+speedSection.BackgroundTransparency = 0.28
+speedSection.BorderSizePixel = 0
+speedSection.ZIndex = 21
+speedSection.Parent = detailFrame
+
+Instance.new("UICorner", speedSection).CornerRadius = UDim.new(0, 9)
+
+local speedTitleLbl = Instance.new("TextLabel")
+speedTitleLbl.Size = UDim2.new(0, 80, 0, 18)
+speedTitleLbl.Position = UDim2.new(0, 8, 0, 3)
+speedTitleLbl.BackgroundTransparency = 1
+speedTitleLbl.Text = "Velocidad"
+speedTitleLbl.TextColor3 = Color3.fromRGB(220, 220, 235)
+speedTitleLbl.TextSize = 11
+speedTitleLbl.Font = Enum.Font.GothamBold
+speedTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+speedTitleLbl.ZIndex = 22
+speedTitleLbl.Parent = speedSection
+
+local speedInputBox = Instance.new("TextBox")
+speedInputBox.Name = "SpeedValueBox"
+speedInputBox.Size = UDim2.new(0, 56, 0, 19)
+speedInputBox.Position = UDim2.new(1, -64, 0, 3)
+speedInputBox.BackgroundColor3 = Color3.fromRGB(16, 16, 22)
+speedInputBox.BackgroundTransparency = 0.15
+speedInputBox.Text = "1.0"
+speedInputBox.TextColor3 = Color3.fromRGB(115, 215, 145)
+speedInputBox.TextSize = 11
+speedInputBox.Font = Enum.Font.GothamBold
+speedInputBox.ClearTextOnFocus = false
+speedInputBox.ZIndex = 23
+speedInputBox.Parent = speedSection
+
+Instance.new("UICorner", speedInputBox).CornerRadius = UDim.new(0, 6)
+
+local sliderTrack = Instance.new("Frame")
+sliderTrack.Size = UDim2.new(1, -20, 0, 8)
+sliderTrack.Position = UDim2.new(0, 10, 0, 30)
+sliderTrack.BackgroundColor3 = Color3.fromRGB(25, 25, 32)
+sliderTrack.BorderSizePixel = 0
+sliderTrack.ZIndex = 22
+sliderTrack.Parent = speedSection
+
+Instance.new("UICorner", sliderTrack).CornerRadius = UDim.new(1, 0)
+
+local sliderFill = Instance.new("Frame")
+sliderFill.Size = UDim2.new(0.18, 0, 1, 0)
+sliderFill.Position = UDim2.new(0, 0, 0, 0)
+sliderFill.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+sliderFill.BorderSizePixel = 0
+sliderFill.ZIndex = 23
+sliderFill.Parent = sliderTrack
+
+Instance.new("UICorner", sliderFill).CornerRadius = UDim.new(1, 0)
+
+-- Rectángulo pequeño redondeado como indicador del slider de velocidad (transparencia 0.36)
+local sliderThumb = Instance.new("Frame")
+sliderThumb.Name = "SpeedThumbRect"
+sliderThumb.Size = UDim2.new(0, 11, 0, 17)
+sliderThumb.AnchorPoint = Vector2.new(0.5, 0.5)
+sliderThumb.Position = UDim2.new(0.18, 0, 0.5, 0)
+sliderThumb.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+sliderThumb.BackgroundTransparency = 0.36
+sliderThumb.BorderSizePixel = 0
+sliderThumb.ZIndex = 24
+sliderThumb.Parent = sliderTrack
+Instance.new("UICorner", sliderThumb).CornerRadius = UDim.new(0, 4)
+
+local detailActions = Instance.new("Frame")
+detailActions.Size = UDim2.new(1, -20, 0, 32)
+detailActions.Position = UDim2.new(0, 10, 1, -40)
+detailActions.BackgroundTransparency = 1
+detailActions.ZIndex = 21
+detailActions.Parent = detailFrame
+
+local detailUseBtn = Instance.new("TextButton")
+detailUseBtn.Size = UDim2.new(0, 82, 1, 0)
+detailUseBtn.Position = UDim2.new(0, 0, 0, 0)
+detailUseBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 240)
+detailUseBtn.Text = "Usar"
+detailUseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+detailUseBtn.TextSize = 11.5
+detailUseBtn.Font = Enum.Font.GothamBold
+detailUseBtn.ZIndex = 22
+detailUseBtn.Parent = detailActions
+
+Instance.new("UICorner", detailUseBtn).CornerRadius = UDim.new(0, 8)
+
+local detailCopyIdBtn = Instance.new("TextButton")
+detailCopyIdBtn.Name = "CopyEmoteIdBtn"
+detailCopyIdBtn.Size = UDim2.new(0, 84, 1, 0)
+detailCopyIdBtn.Position = UDim2.new(0, 88, 0, 0)
+detailCopyIdBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 58)
+detailCopyIdBtn.Text = "Copiar ID"
+detailCopyIdBtn.TextColor3 = Color3.fromRGB(225, 235, 255)
+detailCopyIdBtn.TextSize = 11
+detailCopyIdBtn.Font = Enum.Font.GothamBold
+detailCopyIdBtn.ZIndex = 22
+detailCopyIdBtn.Parent = detailActions
+
+Instance.new("UICorner", detailCopyIdBtn).CornerRadius = UDim.new(0, 8)
+
+local detailPinBtn = Instance.new("TextButton")
+detailPinBtn.Size = UDim2.new(1, -218, 1, 0)
+detailPinBtn.Position = UDim2.new(0, 178, 0, 0)
+detailPinBtn.BackgroundColor3 = Color3.fromRGB(28, 30, 38)
+detailPinBtn.Text = "Anclar"
+detailPinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+detailPinBtn.TextSize = 10.5
+detailPinBtn.Font = Enum.Font.GothamBold
+detailPinBtn.ZIndex = 22
+detailPinBtn.Parent = detailActions
+
+Instance.new("UICorner", detailPinBtn).CornerRadius = UDim.new(0, 8)
+
+local detailStarBtn = Instance.new("TextButton")
+detailStarBtn.Size = UDim2.new(0, 34, 1, 0)
+detailStarBtn.Position = UDim2.new(1, -34, 0, 0)
+detailStarBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+detailStarBtn.Text = "⭐️"
+detailStarBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+detailStarBtn.TextSize = 14
+detailStarBtn.Font = Enum.Font.GothamBold
+detailStarBtn.ZIndex = 22
+detailStarBtn.Parent = detailActions
+
+Instance.new("UICorner", detailStarBtn).CornerRadius = UDim.new(0, 8)
+
+-- ==========================================
+-- SINCRONIZACIÓN DE VELOCIDAD ENTRE DETALLE Y CONFIGURACIÓN
+-- ==========================================
+local function setDetailSpeedOnly(val)
+	local num = tonumber(val)
+	if not num then
+		speedInputBox.Text = string.format("%.1f", emoteConfig.speed)
+		return
+	end
+	num = math.clamp(math.floor(num * 10 + 0.5) / 10, MIN_SPEED, MAX_SPEED)
+	emoteConfig.speed = num
+	local ratio = (emoteConfig.speed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)
+	sliderFill.Size = UDim2.new(ratio, 0, 1, 0)
+	sliderThumb.Position = UDim2.new(ratio, 0, 0.5, 0)
+	speedInputBox.Text = string.format("%.1f", emoteConfig.speed)
+	speedSliderCtrl.setValue(emoteConfig.speed, false)
+	applyLiveConfigToActiveTrack()
+end
+
+local slidingSpeed = false
+
+local function updateSliderFromX(inputX)
+	local absPos = sliderTrack.AbsolutePosition.X
+	local absSize = math.max(1, sliderTrack.AbsoluteSize.X)
+	local ratio = math.clamp((inputX - absPos) / absSize, 0, 1)
+	local val = MIN_SPEED + ratio * (MAX_SPEED - MIN_SPEED)
+	setDetailSpeedOnly(val)
+end
+
+sliderTrack.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		playMenuClickSound()
+		slidingSpeed = true
+		isDraggingAnySlider = true
+		updateSliderFromX(input.Position.X)
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if slidingSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		updateSliderFromX(input.Position.X)
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if slidingSpeed then
+			slidingSpeed = false
+			isDraggingAnySlider = false
+		end
+	end
+end)
+
+speedInputBox.FocusLost:Connect(function()
+	local cleaned = string.gsub(speedInputBox.Text, ",", ".")
+	setDetailSpeedOnly(cleaned)
+end)
+
+setDetailSpeedOnly(emoteConfig.speed)
+
+-- ==========================================
+-- CARGA DE CREADOR (USUARIO / COMUNIDAD + VERIFICADO)
+-- ==========================================
+local selectedEmoteData = nil
+local selectedFallbackOrder = 1
+local selectedSlotOrder = 1
+
+local function refreshDetailButtons()
+	if not selectedEmoteData then return end
+	local pinnedNow = isPinned(selectedEmoteData.Id)
+	local favNow = isFavorite(selectedEmoteData.Id)
+
+	detailCopyIdBtn.Text = "Copiar ID"
+	detailCopyIdBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 58)
+	detailPinBtn.Text = pinnedNow and "Dejar de Anclar" or "Anclar"
+	detailPinBtn.BackgroundColor3 = pinnedNow and Color3.fromRGB(165, 50, 55) or Color3.fromRGB(28, 30, 38)
+	detailStarBtn.BackgroundColor3 = favNow and Color3.fromRGB(205, 35, 45) or Color3.fromRGB(24, 24, 30)
+end
+
+local function populateCreatorInfo(emoteData)
+	creatorAvatar.Image = ""
+	creatorDisplayLbl.Text = emoteData.CreatorName or "Desconocido"
+	creatorSubLbl.Text = ""
+	verifiedIcon.Visible = emoteData.CreatorHasVerifiedBadge == true
+	placeVerifiedBesideName()
+
+	local creatorType = tostring(emoteData.CreatorType or "")
+	local targetId = tonumber(emoteData.CreatorTargetId)
+	if not targetId then return end
+
+	task.spawn(function()
+		if creatorType == "Group" then
+			local okGrp, grpInfo = pcall(function()
+				return GroupService:GetGroupInfoAsync(targetId)
+			end)
+			if okGrp and type(grpInfo) == "table" then
+				creatorDisplayLbl.Text = grpInfo.Name or emoteData.CreatorName or ("Comunidad " .. tostring(targetId))
+				creatorSubLbl.Text = "Comunidad"
+				if grpInfo.EmblemUrl and grpInfo.EmblemUrl ~= "" then
+					creatorAvatar.Image = grpInfo.EmblemUrl
+				else
+					creatorAvatar.Image = "rbxthumb://type=GroupIcon&id=" .. tostring(targetId) .. "&w=150&h=150"
+				end
+				if grpInfo.HasVerifiedBadge ~= nil then
+					verifiedIcon.Visible = grpInfo.HasVerifiedBadge == true
+				end
+			else
+				creatorDisplayLbl.Text = emoteData.CreatorName or ("Comunidad " .. tostring(targetId))
+				creatorSubLbl.Text = "Comunidad"
+				creatorAvatar.Image = "rbxthumb://type=GroupIcon&id=" .. tostring(targetId) .. "&w=150&h=150"
+			end
+			placeVerifiedBesideName()
+		else
+			local okThumb, thumbUrl = pcall(function()
+				return Players:GetUserThumbnailAsync(targetId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+			end)
+			if okThumb and type(thumbUrl) == "string" then
+				creatorAvatar.Image = thumbUrl
+			end
+
+			local okUser, users = pcall(function()
+				return UserService:GetUserInfosByUserIdsAsync({ targetId })
+			end)
+			if okUser and type(users) == "table" and users[1] then
+				local u = users[1]
+				local disp = u.DisplayName or emoteData.CreatorName or ("Usuario " .. tostring(targetId))
+				local uname = u.Username and ("@" .. u.Username) or ""
+				creatorDisplayLbl.Text = disp
+				creatorSubLbl.Text = uname
+				if u.HasVerifiedBadge ~= nil then
+					verifiedIcon.Visible = u.HasVerifiedBadge == true
+				end
+			else
+				creatorDisplayLbl.Text = emoteData.CreatorName or ("Usuario " .. tostring(targetId))
+				creatorSubLbl.Text = ""
+			end
+			placeVerifiedBesideName()
+		end
+	end)
+end
+
+local function openEmoteDetailModal(emoteData, fallbackOrder, slotOrder)
+	selectedEmoteData = emoteData
+	selectedFallbackOrder = fallbackOrder
+	selectedSlotOrder = slotOrder
+
+	detailEmoteName.Text = emoteData.Name or ("Emote " .. tostring(emoteData.Id))
+	detailThumb.Image = "rbxthumb://type=Asset&id=" .. tostring(emoteData.Id) .. "&w=420&h=420"
+	detailUseBtn.Text = "Usar"
+	detailUseBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 240)
+	setDetailSpeedOnly(emoteConfig.speed)
+	refreshDetailButtons()
+	populateCreatorInfo(emoteData)
+
+	detailFrame.Position = UDim2.new(
+		mainFrame.Position.X.Scale,
+		mainFrame.Position.X.Offset,
+		mainFrame.Position.Y.Scale,
+		mainFrame.Position.Y.Offset
+	)
+	detailFrame.Visible = true
+	task.defer(placeVerifiedBesideName)
+end
+
+detailCloseBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	detailFrame.Visible = false
+end)
+
+detailUseBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	if not selectedEmoteData then return end
+	local cleaned = string.gsub(speedInputBox.Text, ",", ".")
+	setDetailSpeedOnly(cleaned)
+	playEmoteByAssetId(selectedEmoteData.Id, emoteConfig.speed, function(txt, col)
+		detailUseBtn.Text = txt
+		detailUseBtn.BackgroundColor3 = col
+	end)
+end)
+
+detailCopyIdBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	if not selectedEmoteData or not selectedEmoteData.Id then return end
+	local idStr = tostring(selectedEmoteData.Id)
+	local copied = copyTextToClipboard(idStr)
+	detailCopyIdBtn.Text = copied and "Copiado" or idStr
+	detailCopyIdBtn.BackgroundColor3 = copied and Color3.fromRGB(45, 165, 95) or Color3.fromRGB(65, 95, 165)
+	task.delay(1.3, function()
+		if detailCopyIdBtn and detailCopyIdBtn.Parent and selectedEmoteData and tostring(selectedEmoteData.Id) == idStr then
+			detailCopyIdBtn.Text = "Copiar ID"
+			detailCopyIdBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 58)
+		end
+	end)
+end)
+
+detailPinBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	if not selectedEmoteData then return end
+	local existingIdx = findPinnedIndex(selectedEmoteData.Id)
+	if existingIdx then
+		table.remove(memoryStore.pinned, existingIdx)
+	else
+		while #memoryStore.pinned >= MAX_PINNED do
+			table.remove(memoryStore.pinned, 1)
+		end
+		table.insert(memoryStore.pinned, {
+			Id = selectedEmoteData.Id,
+			Name = selectedEmoteData.Name,
+			CreatorType = selectedEmoteData.CreatorType,
+			CreatorTargetId = selectedEmoteData.CreatorTargetId,
+			CreatorName = selectedEmoteData.CreatorName,
+			CreatorHasVerifiedBadge = selectedEmoteData.CreatorHasVerifiedBadge,
+			Order = baseOrderMap[selectedEmoteData.Id] or selectedFallbackOrder or 999999
+		})
+	end
+	savePersistentData()
+	refreshDetailButtons()
+	refreshView()
+end)
+
+detailStarBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	if not selectedEmoteData then return end
+	toggleFavorite(selectedEmoteData, selectedSlotOrder)
+	refreshDetailButtons()
+	refreshView()
+end)
+
+-- ==========================================
+-- POOL DE TARJETAS + CACHÉ ESTABLE DE CATÁLOGO
+-- ==========================================
+local cardPool = {}
+local currentView = "all"
+local currentPage = 1
+local totalPages = 1
+local fullCatalogEmotes = {}
+local extraSearchEmotes = {}
+local baseOrderMap = {}
+local activeDirectIdEmote = nil
+
+local function registerEmoteInCatalog(item, targetList)
+	if not item or not item.Id then return end
+	local idNum = tonumber(item.Id) or item.Id
+	if not baseOrderMap[idNum] then
+		baseOrderMap[idNum] = #fullCatalogEmotes + #targetList + 1
+	end
+	table.insert(targetList, {
+		Id = idNum,
+		Name = item.Name or ("Emote " .. tostring(idNum)),
+		CreatorType = item.CreatorType,
+		CreatorTargetId = item.CreatorTargetId,
+		CreatorName = item.CreatorName,
+		CreatorHasVerifiedBadge = item.CreatorHasVerifiedBadge
+	})
+end
+
+local function applyFloatControlsState(floatBtn, lockBtn, assetId)
+	local activeFloat = hasFloatingEmote(assetId)
+	if activeFloat then
+		floatBtn.Text = "Desactivar Botón Flotante"
+		floatBtn.BackgroundColor3 = Color3.fromRGB(165, 45, 55)
+		floatBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+
+		lockBtn.Visible = true
+		if isFloatingLocked(assetId) then
+			lockBtn.Text = "Desbloquear botón"
+			lockBtn.BackgroundColor3 = Color3.fromRGB(205, 130, 25)
+			lockBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		else
+			lockBtn.Text = "Bloquear botón flotante"
+			lockBtn.BackgroundColor3 = Color3.fromRGB(22, 26, 36)
+			lockBtn.TextColor3 = Color3.fromRGB(210, 225, 250)
+		end
+	else
+		floatBtn.Text = "Botón flotante"
+		floatBtn.BackgroundColor3 = Color3.fromRGB(32, 36, 48)
+		floatBtn.TextColor3 = Color3.fromRGB(220, 235, 255)
+		lockBtn.Visible = false
+	end
+end
+
+local function togglePin(emoteData, fallbackOrder)
+	local existingIdx = findPinnedIndex(emoteData.Id)
+	if existingIdx then
+		table.remove(memoryStore.pinned, existingIdx)
+		savePersistentData()
+		return
+	end
+
+	while #memoryStore.pinned >= MAX_PINNED do
+		table.remove(memoryStore.pinned, 1)
+	end
+
+	local origOrder = baseOrderMap[emoteData.Id] or fallbackOrder or 999999
+	table.insert(memoryStore.pinned, {
+		Id = emoteData.Id,
+		Name = emoteData.Name or ("Emote " .. tostring(emoteData.Id)),
+		CreatorType = emoteData.CreatorType,
+		CreatorTargetId = emoteData.CreatorTargetId,
+		CreatorName = emoteData.CreatorName,
+		CreatorHasVerifiedBadge = emoteData.CreatorHasVerifiedBadge,
+		Order = origOrder
+	})
+	savePersistentData()
+end
+
+local function makeSlot()
+	local card = Instance.new("Frame")
+	card.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+	card.BackgroundTransparency = 0.25
+	card.BorderSizePixel = 0
+	card.Parent = scrollFrame
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
+
+	local pinBadge = Instance.new("TextLabel")
+	pinBadge.Size = UDim2.new(0, 68, 0, 18)
+	pinBadge.Position = UDim2.new(0, 5, 0, 5)
+	pinBadge.BackgroundColor3 = Color3.fromRGB(210, 30, 40)
+	pinBadge.Text = "📌 Anclado"
+	pinBadge.TextColor3 = Color3.fromRGB(255, 255, 255)
+	pinBadge.TextSize = 9.5
+	pinBadge.Font = Enum.Font.GothamBold
+	pinBadge.ZIndex = 4
+	pinBadge.Visible = false
+	pinBadge.Parent = card
+	Instance.new("UICorner", pinBadge).CornerRadius = UDim.new(0, 6)
+	local badgeStroke = Instance.new("UIStroke")
+	badgeStroke.Color = Color3.fromRGB(0, 0, 0)
+	badgeStroke.Thickness = 1.5
+	badgeStroke.Parent = pinBadge
+
+	local thumbBtn = Instance.new("ImageButton")
+	thumbBtn.Size = UDim2.new(0, 52, 0, 52)
+	thumbBtn.Position = UDim2.new(0.5, -26, 0, 5)
+	thumbBtn.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+	thumbBtn.BackgroundTransparency = 0.3
+	thumbBtn.BorderSizePixel = 0
+	thumbBtn.Image = ""
+	thumbBtn.Parent = card
+	Instance.new("UICorner", thumbBtn).CornerRadius = UDim.new(0, 9)
+
+	local nameLbl = Instance.new("TextLabel")
+	nameLbl.Size = UDim2.new(1, -8, 0, 24)
+	nameLbl.Position = UDim2.new(0, 4, 0, 59)
+	nameLbl.BackgroundTransparency = 1
+	nameLbl.TextColor3 = Color3.fromRGB(240, 240, 248)
+	nameLbl.TextSize = 10
+	nameLbl.Font = Enum.Font.GothamMedium
+	nameLbl.TextWrapped = true
+	nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	nameLbl.Parent = card
+
+	local bottomRow = Instance.new("Frame")
+	bottomRow.Size = UDim2.new(1, -8, 0, 22)
+	bottomRow.Position = UDim2.new(0, 4, 1, -74)
+	bottomRow.BackgroundTransparency = 1
+	bottomRow.Parent = card
+
+	local useBtn = Instance.new("TextButton")
+	useBtn.Size = UDim2.new(0, 34, 1, 0)
+	useBtn.Position = UDim2.new(0, 0, 0, 0)
+	useBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 240)
+	useBtn.Text = "Usar"
+	useBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	useBtn.TextSize = 9.5
+	useBtn.Font = Enum.Font.GothamBold
+	useBtn.Parent = bottomRow
+	Instance.new("UICorner", useBtn).CornerRadius = UDim.new(0, 6)
+
+	local pinBtn = Instance.new("TextButton")
+	pinBtn.Size = UDim2.new(1, -60, 1, 0)
+	pinBtn.Position = UDim2.new(0, 36, 0, 0)
+	pinBtn.BackgroundTransparency = 0.15
+	pinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	pinBtn.TextSize = 8.5
+	pinBtn.TextWrapped = true
+	pinBtn.Font = Enum.Font.GothamBold
+	pinBtn.Parent = bottomRow
+	Instance.new("UICorner", pinBtn).CornerRadius = UDim.new(0, 6)
+
+	local starBtn = Instance.new("TextButton")
+	starBtn.Size = UDim2.new(0, 22, 1, 0)
+	starBtn.Position = UDim2.new(1, -22, 0, 0)
+	starBtn.BackgroundTransparency = 0.15
+	starBtn.Text = "⭐️"
+	starBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	starBtn.TextSize = 11
+	starBtn.Font = Enum.Font.GothamBold
+	starBtn.Parent = bottomRow
+	Instance.new("UICorner", starBtn).CornerRadius = UDim.new(0, 6)
+
+	local floatBtn = Instance.new("TextButton")
+	floatBtn.Name = "FloatingButtonMaker"
+	floatBtn.Size = UDim2.new(1, -8, 0, 22)
+	floatBtn.Position = UDim2.new(0, 4, 1, -49)
+	floatBtn.BackgroundColor3 = Color3.fromRGB(32, 36, 48)
+	floatBtn.BackgroundTransparency = 0.1
+	floatBtn.Text = "Botón flotante"
+	floatBtn.TextColor3 = Color3.fromRGB(220, 235, 255)
+	floatBtn.TextSize = 8
+	floatBtn.TextWrapped = true
+	floatBtn.Font = Enum.Font.GothamBold
+	floatBtn.Parent = card
+	Instance.new("UICorner", floatBtn).CornerRadius = UDim.new(0, 6)
+
+	local lockBtn = Instance.new("TextButton")
+	lockBtn.Name = "LockFloatingButton"
+	lockBtn.Size = UDim2.new(1, -8, 0, 21)
+	lockBtn.Position = UDim2.new(0, 4, 1, -24)
+	lockBtn.BackgroundColor3 = Color3.fromRGB(22, 26, 36)
+	lockBtn.BackgroundTransparency = 0.1
+	lockBtn.Text = "Bloquear botón flotante"
+	lockBtn.TextColor3 = Color3.fromRGB(210, 225, 250)
+	lockBtn.TextSize = 7.5
+	lockBtn.TextWrapped = true
+	lockBtn.Font = Enum.Font.GothamBold
+	lockBtn.Visible = false
+	lockBtn.Parent = card
+	Instance.new("UICorner", lockBtn).CornerRadius = UDim.new(0, 6)
+
+	local slot = {
+		card = card,
+		pinBadge = pinBadge,
+		thumb = thumbBtn,
+		nameLbl = nameLbl,
+		useBtn = useBtn,
+		pinBtn = pinBtn,
+		starBtn = starBtn,
+		floatBtn = floatBtn,
+		lockBtn = lockBtn,
+		boundData = nil,
+		boundFallback = 1,
+		boundSlotOrder = 1
+	}
+
+	thumbBtn.MouseButton1Click:Connect(function()
+		playMenuClickSound()
+		if not slot.boundData then return end
+		openEmoteDetailModal(slot.boundData, slot.boundFallback, slot.boundSlotOrder)
+	end)
+
+	useBtn.MouseButton1Click:Connect(function()
+		playMenuClickSound()
+		if not slot.boundData then return end
+		playEmoteByAssetId(slot.boundData.Id, emoteConfig.speed, function(txt, col)
+			useBtn.Text = txt
+			useBtn.BackgroundColor3 = col
+		end)
+	end)
+
+	pinBtn.MouseButton1Click:Connect(function()
+		playMenuClickSound()
+		if not slot.boundData then return end
+		togglePin(slot.boundData, slot.boundFallback)
+		refreshView()
+	end)
+
+	starBtn.MouseButton1Click:Connect(function()
+		playMenuClickSound()
+		if not slot.boundData then return end
+		toggleFavorite(slot.boundData, slot.boundSlotOrder)
+		refreshView()
+	end)
+
+	floatBtn.MouseButton1Click:Connect(function()
+		playMenuClickSound()
+		if not slot.boundData then return end
+		if hasFloatingEmote(slot.boundData.Id) then
+			removeFloatingEmoteSquare(slot.boundData.Id)
+		else
+			spawnFloatingEmoteSquare(slot.boundData)
+		end
+		applyFloatControlsState(floatBtn, lockBtn, slot.boundData.Id)
+	end)
+
+	lockBtn.MouseButton1Click:Connect(function()
+		playMenuClickSound()
+		if not slot.boundData or not hasFloatingEmote(slot.boundData.Id) then return end
+		setFloatingLocked(slot.boundData.Id, not isFloatingLocked(slot.boundData.Id))
+		applyFloatControlsState(floatBtn, lockBtn, slot.boundData.Id)
+	end)
+
+	table.insert(cardPool, slot)
+	return slot
+end
+
+local function bindSlot(slot, emoteData, layoutOrder, fallbackOrder, slotOrder)
+	slot.boundData = emoteData
+	slot.boundFallback = fallbackOrder
+	slot.boundSlotOrder = slotOrder or layoutOrder
+	slot.card.LayoutOrder = layoutOrder
+	slot.card.Visible = true
+
+	local pinnedNow = isPinned(emoteData.Id)
+	local favNow = isFavorite(emoteData.Id)
+
+	slot.pinBadge.Visible = pinnedNow
+	slot.thumb.Image = "rbxthumb://type=Asset&id=" .. tostring(emoteData.Id) .. "&w=150&h=150"
+	slot.nameLbl.Text = emoteData.Name
+	slot.useBtn.Text = "Usar"
+	slot.useBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 240)
+
+	slot.pinBtn.Text = pinnedNow and "Dejar de Anclar" or "Anclar"
+	slot.pinBtn.BackgroundColor3 = pinnedNow and Color3.fromRGB(165, 50, 55) or Color3.fromRGB(24, 24, 30)
+	slot.starBtn.BackgroundColor3 = favNow and Color3.fromRGB(205, 35, 45) or Color3.fromRGB(20, 20, 25)
+	applyFloatControlsState(slot.floatBtn, slot.lockBtn, emoteData.Id)
+end
+
+local function hideUnusedSlots(fromIndex)
+	for i = fromIndex, #cardPool do
+		cardPool[i].card.Visible = false
+		cardPool[i].boundData = nil
+	end
+end
+
+local function normalizeQuery(q)
+	if type(q) ~= "string" then return "" end
+	local trimmed = string.match(q, "^%s*(.-)%s*$") or ""
+	return string.lower(trimmed)
+end
+
+local function matchesSearch(emoteName, query)
+	local nq = normalizeQuery(query)
+	if nq == "" then return true end
+	local nName = string.lower(tostring(emoteName or ""))
+	return string.find(nName, nq, 1, true) ~= nil
+end
+
+local function updatePaginationUi(totalItems)
+	totalPages = math.max(1, math.ceil(totalItems / CARDS_PER_PAGE))
+	if currentPage > totalPages then
+		currentPage = totalPages
+	elseif currentPage < 1 then
+		currentPage = 1
+	end
+
+	pageIndicator.Text = string.format("Pág %d / %d", currentPage, totalPages)
+
+	local canPrev = currentPage > 1
+	local canNext = currentPage < totalPages
+
+	prevPageBtn.Active = canPrev
+	prevPageBtn.BackgroundColor3 = canPrev and Color3.fromRGB(28, 30, 38) or Color3.fromRGB(8, 8, 10)
+	prevPageBtn.TextColor3 = canPrev and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(110, 110, 125)
+
+	nextPageBtn.Active = canNext
+	nextPageBtn.BackgroundColor3 = canNext and Color3.fromRGB(55, 95, 210) or Color3.fromRGB(8, 8, 10)
+	nextPageBtn.TextColor3 = canNext and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(110, 110, 125)
+end
+
+local renderToken = 0
+refreshView = function()
+	renderToken += 1
+	local myRenderToken = renderToken
+	local query = searchBox.Text
+	local parsedId = parseAssetIdFromInput(query)
+	scrollFrame.CanvasPosition = Vector2.new(0, 0)
+
+	if currentView == "pinned" then
+		backBtn.Visible = true
+		statusLabel.Visible = true
+		pinnedTabBtn.BackgroundColor3 = Color3.fromRGB(200, 45, 55)
+		favTabBtn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+
+		local filtered = {}
+		for _, pItem in ipairs(memoryStore.pinned) do
+			if matchesSearch(pItem.Name, query) or (parsedId and tostring(pItem.Id) == tostring(parsedId)) then
+				table.insert(filtered, {
+					data = pItem,
+					fallbackOrder = pItem.Order or 1
+				})
+			end
+		end
+
+		updatePaginationUi(#filtered)
+		local startIdx = (currentPage - 1) * CARDS_PER_PAGE + 1
+		local endIdx = math.min(#filtered, currentPage * CARDS_PER_PAGE)
+		local shownCount = (#filtered > 0 and startIdx <= endIdx) and (endIdx - startIdx + 1) or 0
+
+		statusLabel.Text = string.format("Anclados: %d/%d", #memoryStore.pinned, MAX_PINNED)
+		statusLabel.TextColor3 = Color3.fromRGB(255, 130, 130)
+
+		local slotIdx = 0
+		for i = startIdx, endIdx do
+			slotIdx += 1
+			local slot = cardPool[slotIdx] or makeSlot()
+			bindSlot(slot, filtered[i].data, slotIdx, filtered[i].fallbackOrder, i)
+		end
+		hideUnusedSlots(shownCount + 1)
+		return
+	end
+
+	if currentView == "favorites" then
+		backBtn.Visible = true
+		statusLabel.Visible = true
+		favTabBtn.BackgroundColor3 = Color3.fromRGB(210, 155, 25)
+		pinnedTabBtn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+
+		local filtered = {}
+		for idx, fItem in ipairs(memoryStore.favorites) do
+			if matchesSearch(fItem.Name, query) or (parsedId and tostring(fItem.Id) == tostring(parsedId)) then
+				table.insert(filtered, {
+					data = fItem,
+					fallbackOrder = baseOrderMap[fItem.Id] or (10000 + idx)
+				})
+			end
+		end
+
+		updatePaginationUi(#filtered)
+		local startIdx = (currentPage - 1) * CARDS_PER_PAGE + 1
+		local endIdx = math.min(#filtered, currentPage * CARDS_PER_PAGE)
+		local shownCount = (#filtered > 0 and startIdx <= endIdx) and (endIdx - startIdx + 1) or 0
+
+		statusLabel.Text = string.format("Favoritos: %d", #memoryStore.favorites)
+		statusLabel.TextColor3 = Color3.fromRGB(255, 215, 95)
+
+		local slotIdx = 0
+		for i = startIdx, endIdx do
+			slotIdx += 1
+			local slot = cardPool[slotIdx] or makeSlot()
+			bindSlot(slot, filtered[i].data, slotIdx, filtered[i].fallbackOrder, i)
+		end
+		hideUnusedSlots(shownCount + 1)
+		return
+	end
+
+	backBtn.Visible = false
+	statusLabel.Visible = false
+	statusLabel.Text = ""
+	pinnedTabBtn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+	favTabBtn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+
+	local baseNonFav = {}
+	local addedIds = {}
+
+	if parsedId and activeDirectIdEmote and tonumber(activeDirectIdEmote.Id) == parsedId then
+		local idKey = tostring(activeDirectIdEmote.Id)
+		if not isFavorite(activeDirectIdEmote.Id) and not addedIds[idKey] then
+			addedIds[idKey] = true
+			table.insert(baseNonFav, {
+				data = activeDirectIdEmote,
+				fallbackOrder = baseOrderMap[activeDirectIdEmote.Id] or 1
+			})
+		end
+	end
+
+	for _, pItem in ipairs(memoryStore.pinned) do
+		local key = tostring(pItem.Id)
+		local matchesId = parsedId and (tonumber(pItem.Id) == parsedId)
+		if not isFavorite(pItem.Id) and not addedIds[key] and (matchesSearch(pItem.Name, query) or matchesId) then
+			addedIds[key] = true
+			table.insert(baseNonFav, {
+				data = pItem,
+				fallbackOrder = pItem.Order or 1
+			})
+		end
+	end
+
+	for i, item in ipairs(fullCatalogEmotes) do
+		local key = tostring(item.Id)
+		local matchesId = parsedId and (tonumber(item.Id) == parsedId)
+		if not isFavorite(item.Id) and not addedIds[key] and (matchesSearch(item.Name, query) or matchesId) then
+			addedIds[key] = true
+			table.insert(baseNonFav, {
+				data = item,
+				fallbackOrder = baseOrderMap[item.Id] or i
+			})
+		end
+	end
+
+	for i, item in ipairs(extraSearchEmotes) do
+		local key = tostring(item.Id)
+		local matchesId = parsedId and (tonumber(item.Id) == parsedId)
+		if not isFavorite(item.Id) and not addedIds[key] and (matchesSearch(item.Name, query) or matchesId) then
+			addedIds[key] = true
+			table.insert(baseNonFav, {
+				data = item,
+				fallbackOrder = baseOrderMap[item.Id] or (#fullCatalogEmotes + i)
+			})
+		end
+	end
+
+	local restoredItems = {}
+	local remainingItems = {}
+	for _, entry in ipairs(baseNonFav) do
+		local savedFavOrder = getFavoriteSavedOrder(entry.data.Id)
+		if savedFavOrder then
+			table.insert(restoredItems, {
+				entry = entry,
+				targetPos = math.max(1, savedFavOrder)
+			})
+		else
+			table.insert(remainingItems, entry)
+		end
+	end
+
+	table.sort(restoredItems, function(a, b)
+		return a.targetPos < b.targetPos
+	end)
+
+	for _, r in ipairs(restoredItems) do
+		local insertAt = math.min(#remainingItems + 1, r.targetPos)
+		table.insert(remainingItems, insertAt, r.entry)
+	end
+
+	local renderList = remainingItems
+
+	updatePaginationUi(#renderList)
+	local startIdx = (currentPage - 1) * CARDS_PER_PAGE + 1
+	local endIdx = math.min(#renderList, currentPage * CARDS_PER_PAGE)
+	local shownCount = (#renderList > 0 and startIdx <= endIdx) and (endIdx - startIdx + 1) or 0
+
+	task.spawn(function()
+		local slotIdx = 0
+		for i = startIdx, endIdx do
+			if renderToken ~= myRenderToken or currentView ~= "all" then return end
+			slotIdx += 1
+			local slot = cardPool[slotIdx] or makeSlot()
+			bindSlot(slot, renderList[i].data, slotIdx, renderList[i].fallbackOrder, i)
+			if slotIdx % BATCH_SIZE == 0 then
+				task.wait()
+			end
+		end
+		if renderToken == myRenderToken and currentView == "all" then
+			hideUnusedSlots(shownCount + 1)
+		end
+	end)
+end
+
+local function hasLocalMatches(query)
+	local nq = normalizeQuery(query)
+	if nq == "" then return true end
+	for _, item in ipairs(fullCatalogEmotes) do
+		if matchesSearch(item.Name, nq) then return true end
+	end
+	for _, item in ipairs(extraSearchEmotes) do
+		if matchesSearch(item.Name, nq) then return true end
+	end
+	for _, item in ipairs(memoryStore.pinned) do
+		if matchesSearch(item.Name, nq) then return true end
+	end
+	for _, item in ipairs(memoryStore.favorites) do
+		if matchesSearch(item.Name, nq) then return true end
+	end
+	return false
+end
+
+local loadToken = 0
+local function loadCatalogOrKeyword(keyword, showSpinner)
+	loadToken += 1
+	local currentToken = loadToken
+	currentView = "all"
+	currentPage = 1
+	backBtn.Visible = false
+	statusLabel.Visible = false
+	statusLabel.Text = ""
+
+	local trimmedKey = string.match(tostring(keyword or ""), "^%s*(.-)%s*$") or ""
+	local isBaseLoad = (trimmedKey == "")
+
+	if showSpinner then
+		loadingOverlay.Visible = true
+	end
+
+	task.spawn(function()
+		local seenIds = {}
+		local targetList = isBaseLoad and {} or extraSearchEmotes
+		if isBaseLoad then
+			baseOrderMap = {}
+			for _, item in ipairs(fullCatalogEmotes) do
+				seenIds[tostring(item.Id)] = true
+			end
+		else
+			for _, item in ipairs(fullCatalogEmotes) do
+				seenIds[tostring(item.Id)] = true
+			end
+			for _, item in ipairs(extraSearchEmotes) do
+				seenIds[tostring(item.Id)] = true
+			end
+		end
+
+		local sortList = {
+			Enum.CatalogSortType.Relevance,
+			Enum.CatalogSortType.RecentlyCreated,
+		}
+
+		for _, sortVal in ipairs(sortList) do
+			if currentToken ~= loadToken then return end
+
+			local okParams, params = pcall(function()
+				local p = CatalogSearchParams.new()
+				p.AssetTypes = { Enum.AvatarAssetType.EmoteAnimation }
+				p.Limit = ITEMS_PER_PAGE
+				p.SortType = sortVal
+				if not isBaseLoad then
+					p.SearchKeyword = trimmedKey
+				end
+				return p
+			end)
+
+			if okParams and params then
+				local ok, pages = pcall(function()
+					return AvatarEditorService:SearchCatalog(params)
+				end)
+
+				if ok and pages then
+					local function grabPage()
+						local okItems, items = pcall(function()
+							return pages:GetCurrentPage()
+						end)
+						if not okItems or not items then return end
+						for _, item in ipairs(items) do
+							if item.Id then
+								local key = tostring(item.Id)
+								if not seenIds[key] then
+									seenIds[key] = true
+									registerEmoteInCatalog(item, targetList)
+								end
+							end
+						end
+					end
+
+					grabPage()
+					local pageNum = 1
+					while not pages.IsFinished and pageNum < MAX_PAGES_PER_SORT do
+						if currentToken ~= loadToken then return end
+						local advOk = pcall(function()
+							pages:AdvanceToNextPageAsync()
+						end)
+						if not advOk then break end
+						pageNum += 1
+						grabPage()
+						task.wait(0.05)
+					end
+				end
+			end
+		end
+
+		if currentToken ~= loadToken then return end
+
+		if isBaseLoad then
+			fullCatalogEmotes = targetList
+		end
+
+		loadingOverlay.Visible = false
+		refreshView()
+	end)
+end
+
+prevPageBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	if currentPage > 1 then
+		currentPage -= 1
+		refreshView()
+	end
+end)
+
+nextPageBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	if currentPage < totalPages then
+		currentPage += 1
+		refreshView()
+	end
+end)
+
+local searchDebounceToken = 0
+local function triggerAutoSearch()
+	searchDebounceToken += 1
+	local mySearchToken = searchDebounceToken
+	local typed = searchBox.Text
+	currentPage = 1
+
+	if currentView ~= "all" then
+		refreshView()
+		return
+	end
+
+	local parsedId = parseAssetIdFromInput(typed)
+	if parsedId then
+		activeDirectIdEmote = resolveEmoteById(parsedId)
+		loadingOverlay.Visible = false
+		refreshView()
+		return
+	else
+		activeDirectIdEmote = nil
+	end
+
+	local nq = normalizeQuery(typed)
+	if nq == "" then
+		loadingOverlay.Visible = false
+		refreshView()
+		if #fullCatalogEmotes == 0 then
+			loadCatalogOrKeyword("", true)
+		end
+		return
+	end
+
+	refreshView()
+
+	if not hasLocalMatches(nq) then
+		loadingOverlay.Visible = true
+	end
+
+	task.delay(0.3, function()
+		if mySearchToken == searchDebounceToken and currentView == "all" and normalizeQuery(searchBox.Text) == nq then
+			if not hasLocalMatches(nq) then
+				loadCatalogOrKeyword(nq, true)
+			else
+				loadingOverlay.Visible = false
+			end
+		end
+	end)
+end
+
+searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+	triggerAutoSearch()
+end)
+
+searchBox.FocusLost:Connect(function()
+	triggerAutoSearch()
+end)
+
+pinnedTabBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	loadingOverlay.Visible = false
+	currentView = "pinned"
+	currentPage = 1
+	refreshView()
+end)
+
+favTabBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	loadingOverlay.Visible = false
+	currentView = "favorites"
+	currentPage = 1
+	refreshView()
+end)
+
+backBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	currentView = "all"
+	currentPage = 1
+	refreshView()
+end)
+
+local normalSize = mainFrame.Size
+minBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	minimized = not minimized
+	bodyFrame.Visible = not minimized
+	settingsFrame.Visible = not minimized
+	minBtn.Text = minimized and "+" or "-"
+	local targetSize = minimized and UDim2.new(0, MAIN_W, 0, 38) or normalSize
+	TweenService:Create(mainFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingOut), {
+		Size = targetSize
+	}):Play()
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	detailFrame.Visible = false
+	mainFrame.Visible = false
+	feButton.Visible = true
+end)
+
+local function makeDraggable(dragHandle, targetFrame, linkedFrame)
+	local dragging = false
+	local dragStart = nil
+	local startPos = nil
+	local moved = false
+
+	dragHandle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if slidingSpeed or isDraggingAnySlider then return end
+			dragging = true
+			moved = false
+			dragStart = input.Position
+			startPos = targetFrame.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and not slidingSpeed and not isDraggingAnySlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > 5 then
+				moved = true
+			end
+			local newPos = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+			targetFrame.Position = newPos
+			if linkedFrame then
+				linkedFrame.Position = newPos
+			end
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+
+	return function()
+		return moved
+	end
+end
+
+-- creditsFrame queda fijo al centro sin makeDraggable
+makeDraggable(topBar, mainFrame, detailFrame)
+makeDraggable(detailTopBar, detailFrame, mainFrame)
+local feWasDragged = makeDraggable(feButton, feButton)
+
+feButton.MouseButton1Click:Connect(function()
+	playMenuClickSound()
+	if feWasDragged() then return end
+	feButton.Visible = false
+	mainFrame.Visible = true
+end)
+
+loadCatalogOrKeyword("", true)
